@@ -33,7 +33,7 @@ export const COLLECTIONS: CollectionDefinition[] = [
 export interface ResolvedCollection extends CollectionDefinition {
   /** Number of photos in the collection. */
   count: number
-  /** Photo used for the collection's tile. */
+  /** Photo used for the collection's tile. No two collections share one unless there is no alternative. */
   cover: PhotoManifest | null
   /** The tags as they are actually spelled on your photos (only those that exist). */
   matchedTags: string[]
@@ -57,6 +57,8 @@ export function resolveCollections(photos: PhotoManifest[]): ResolvedCollection[
   }
 
   const resolved: ResolvedCollection[] = []
+  // Photos already used as a cover by a collection higher up the list.
+  const usedCovers = new Set<string>()
   for (const definition of COLLECTIONS) {
     const matchedTags = definition.tags
       .map((tag) => spelling.get(tag.toLowerCase()))
@@ -65,20 +67,31 @@ export function resolveCollections(photos: PhotoManifest[]): ResolvedCollection[
 
     const matched = new Set(matchedTags)
     let count = 0
-    let cover: PhotoManifest | null = null
-    let coverScore = 0
+    let bestMatch: PhotoManifest | null = null
+    let bestScore = 0
+    let unusedMatch: PhotoManifest | null = null
+    let unusedScore = 0
     for (const photo of photos) {
       const score = (photo.tags ?? []).filter((tag) => matched.has(tag)).length
       if (score === 0) continue
       count += 1
-      // The cover is the photo that fits the collection best (the first one wins a tie).
-      if (score > coverScore && photo.thumbnailUrl) {
-        cover = photo
-        coverScore = score
+      if (!photo.thumbnailUrl) continue
+      // The cover is the photo that fits the collection best (the first one wins a tie),
+      // skipping photos that another collection is already using.
+      if (score > bestScore) {
+        bestMatch = photo
+        bestScore = score
+      }
+      if (score > unusedScore && !usedCovers.has(photo.id)) {
+        unusedMatch = photo
+        unusedScore = score
       }
     }
 
     if (count < COLLECTION_MIN_PHOTOS) continue
+    // Repeat a cover only when every photo in this collection is already taken.
+    const cover = unusedMatch ?? bestMatch
+    if (cover) usedCovers.add(cover.id)
     resolved.push({ ...definition, count, cover, matchedTags, href: collectionHref(matchedTags) })
   }
   return resolved
