@@ -20,6 +20,7 @@ import { authApi, canAccessDashboard } from '~/lib/api/auth'
 import { isPrivateShare } from '~/lib/private-share'
 
 import { UserAvatar } from '../../social/comments/UserAvatar'
+import { useEffectiveViewMode } from '../canvas/useEffectiveViewMode'
 import { ViewPanel } from '../panels/ViewPanel'
 import { ActionIconButton, resolveSocialUrl } from './utils'
 
@@ -102,6 +103,7 @@ export const PageHeaderRight = () => {
 const MoreActionMenu = () => {
   const { t } = useTranslation()
   const [settings, setSettings] = useAtom(gallerySettingAtom)
+  const viewMode = useEffectiveViewMode()
 
   const githubUrl
     = siteConfig.social && siteConfig.social.github
@@ -141,7 +143,7 @@ const MoreActionMenu = () => {
             <i className="i-mingcute-grid-line text-base" />
             {t('gallery.view.masonry')}
           </span>
-          {settings.viewMode === 'masonry' && <i className="i-mingcute-check-line text-base" />}
+          {viewMode === 'masonry' && <i className="i-mingcute-check-line text-base" />}
         </DropdownMenuItem>
         <DropdownMenuItem
           onClick={() => setSettings(prev => ({ ...prev, viewMode: 'list' }))}
@@ -151,7 +153,7 @@ const MoreActionMenu = () => {
             <i className="i-mingcute-list-ordered-line text-base" />
             {t('gallery.view.list')}
           </span>
-          {settings.viewMode === 'list' && <i className="i-mingcute-check-line text-base" />}
+          {viewMode === 'list' && <i className="i-mingcute-check-line text-base" />}
         </DropdownMenuItem>
 
         <DropdownMenuSeparator />

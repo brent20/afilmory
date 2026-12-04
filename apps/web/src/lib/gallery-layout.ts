@@ -31,6 +31,12 @@ export const GALLERY_TIMELINE = true
  */
 export const GALLERY_TIMELINE_STYLE: 'ruler' | 'meter' = 'ruler'
 
+/**
+ * Canvas view: a third view button (desktop only) that shows every photo on a wall you can pan and zoom.
+ * Set to false to hide the button. Shared ?view=canvas links then open the normal grid.
+ */
+export const GALLERY_CANVAS = true
+
 /** Gap between photos in the grid, in pixels. */
 export const GALLERY_GUTTER = GALLERY_ROOMY_LAYOUT ? { mobile: 8, desktop: 16 } : { mobile: 4, desktop: 4 }
 

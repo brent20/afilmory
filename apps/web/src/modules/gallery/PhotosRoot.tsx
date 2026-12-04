@@ -1,9 +1,7 @@
 import { useScrollViewElement } from '@afilmory/ui'
 import clsx from 'clsx'
-import { useAtomValue } from 'jotai'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
-import { gallerySettingAtom } from '~/atoms/app'
 import { useFilterAnalytics } from '~/hooks/useAnalyticsEvents'
 import { useHasActiveFilters } from '~/hooks/useHasActiveFilters'
 import { useContextPhotos } from '~/hooks/usePhotoViewer'
@@ -22,6 +20,8 @@ import {
 import type { PanelType } from './ActionPanel'
 import { ActionPanel } from './ActionPanel'
 import { ActiveFiltersHero } from './ActiveFiltersHero'
+import { useCanvasUrlSync } from './canvas/useCanvasUrlSync'
+import { useEffectiveViewMode } from './canvas/useEffectiveViewMode'
 import { CollectionsNav } from './CollectionsNav'
 import { CollectionTiles } from './CollectionTiles'
 import { GalleryFooter } from './GalleryFooter'
@@ -30,8 +30,11 @@ import { MasonryView } from './MasonryView'
 import { PageHeader } from './PageHeader'
 import { TimelineRail } from './TimelineRail'
 
+const CanvasView = lazy(() => import('./canvas/CanvasView').then(module => ({ default: module.CanvasView })))
+
 export const PhotosRoot = () => {
-  const { viewMode } = useAtomValue(gallerySettingAtom)
+  useCanvasUrlSync()
+  const viewMode = useEffectiveViewMode()
   const [showFloatingActions, setShowFloatingActions] = useState(false)
 
   const allPhotos = useContextPhotos()
@@ -104,7 +107,9 @@ export const PhotosRoot = () => {
 
   // 监听滚动，控制浮动组件的显示
   useEffect(() => {
-    if (!scrollElement) return
+    if (!scrollElement) {
+      return
+    }
 
     const scrollTarget = getScrollEventTarget(scrollElement)
     const handleScroll = () => {
@@ -118,6 +123,22 @@ export const PhotosRoot = () => {
   }, [scrollElement])
 
   const hasActiveFilters = useHasActiveFilters()
+
+  // Canvas view is full screen and always shows every photo, so it skips the grid extras below.
+  if (viewMode === 'canvas') {
+    return (
+      <>
+        <PageHeader />
+        {allPhotos.length === 0 && hasActiveFilters ? (
+          <ActiveFiltersHero />
+        ) : (
+          <Suspense fallback={null}>
+            <CanvasView />
+          </Suspense>
+        )}
+      </>
+    )
+  }
 
   return (
     <>
