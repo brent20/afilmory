@@ -122,7 +122,7 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
       ogType: 'website',
       jsonLd: [person, service, breadcrumb([['Home', `${baseUrl}/`], ['Work together', `${baseUrl}/work`]])],
     }
-    writeHtml(path.join(outDir, 'work', 'index.html'), renderPage(template, workMeta, hireBody(hire, photos)))
+    writeHtml(path.join(outDir, 'work.html'), renderPage(template, workMeta, hireBody(hire, photos)))
 
     // 2b. Photo usage / copyright page (also the `license` URL in every photo's ImageObject)
     const rightsMeta: PageMeta = {
@@ -140,7 +140,7 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
       ],
     }
     writeHtml(
-      path.join(outDir, 'photography-rights', 'index.html'),
+      path.join(outDir, 'photography-rights.html'),
       renderPage(template, rightsMeta, rightsBody(hire)),
     )
 
@@ -156,10 +156,11 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
       ogType: 'website',
       jsonLd: [person, breadcrumb([['Home', `${baseUrl}/`], ['Metrics', `${baseUrl}/metrics`]])],
     }
-    writeHtml(path.join(outDir, 'metrics', 'index.html'), renderPage(template, metricsMeta, metricsBody(photos.length)))
+    writeHtml(path.join(outDir, 'metrics.html'), renderPage(template, metricsMeta, metricsBody(photos.length)))
 
     // 3. Photo pages
     const sorted = [...photos].sort((a, b) => dateMs(b) - dateMs(a))
+    const related = buildRelated(sorted)
     let written = 0
     sorted.forEach((photo, i) => {
       if (!isSafeId(photo.id)) return
@@ -177,8 +178,8 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
         ],
       }
       writeHtml(
-        path.join(outDir, 'photos', photo.id, 'index.html'),
-        renderPage(template, meta, photoBody(photo, name, sorted[i - 1], sorted[i + 1])),
+        path.join(outDir, 'photos', `${photo.id}.html`),
+        renderPage(template, meta, photoBody(photo, name, sorted[i - 1], sorted[i + 1], related.get(photo.id) ?? [])),
       )
       written++
     })
@@ -387,13 +388,16 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
       ),
     ].join('\n')
 
-    // Visually hidden, replaced the moment React mounts into #root.
-    const seoBlock = `<div id="seo-content" style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">${body}</div>`
+    // Visually hidden text that lives NEXT TO #root (not inside it), so it is still in the DOM after React
+    // mounts. Google indexes the rendered page, and the gallery/viewer alone gives every photo URL
+    // near-identical content (no heading, no title, no links). aria-hidden keeps screen readers from
+    // reading it twice, and it does not affect what Google indexes.
+    const seoBlock = `<div id="seo-content" aria-hidden="true" style="position:absolute;top:0;left:0;width:1px;height:1px;margin:-1px;padding:0;border:0;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">${body}</div>`
 
     return template
       .replace(strip, '')
       .replace(/<\/head>/i, `${head}\n</head>`)
-      .replace(/<div id=["']?root["']?>/i, (m) => `${m}${seoBlock}`)
+      .replace(/<\/body>/i, () => `${seoBlock}\n</body>`)
   }
 
   function writeHtml(file: string, html: string) {
@@ -406,7 +410,7 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
   }
 
   function homeBody(hire: HireConfig, photos: PhotoManifestItem[]): string {
-    const latest = [...photos].sort((a, b) => dateMs(b) - dateMs(a)).slice(0, 60)
+    const latest = [...photos].sort((a, b) => dateMs(b) - dateMs(a)).slice(0, 150)
     const links = latest
       .filter((p) => isSafeId(p.id))
       .map((p) => `<li><a href="/photos/${encodeURIComponent(p.id)}">${esc(photoName(p))}</a></li>`)
@@ -454,6 +458,7 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
     name: string,
     newer?: PhotoManifestItem,
     older?: PhotoManifestItem,
+    more: PhotoManifestItem[] = [],
   ): string {
     const where = photoPlace(photo)
     const date = isoDate(photo.dateTaken)?.slice(0, 10)
@@ -461,13 +466,80 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
     const tags = (photo.tags || []).map((t) => `<li>${esc(t)}</li>`).join('')
     const link = (p: PhotoManifestItem | undefined, label: string) =>
       p && isSafeId(p.id) ? `<a href="/photos/${encodeURIComponent(p.id)}">${label}: ${esc(photoName(p))}</a> ` : ''
+    const moreLinks = more
+      .filter((p) => isSafeId(p.id))
+      .map((p) => `<li><a href="/photos/${encodeURIComponent(p.id)}">${esc(photoName(p))}</a></li>`)
+      .join('')
     return `<main>${nav()}<article><h1>${esc(name)}</h1>`
-      + `<img src="${esc(photo.thumbnailUrl)}" alt="${esc(name)}"${photo.width ? ` width="${photo.width}" height="${photo.height}"` : ''}>`
+      + `<img src="${esc(photo.thumbnailUrl)}" alt="${esc(photoAlt(photo, name))}"${photo.width ? ` width="${photo.width}" height="${photo.height}"` : ''}>`
       + `<p>${esc(photoDescription(photo, name))}</p>`
       + `<p>Photographed by ${esc(siteConfig.name)}${date ? ` on ${date}` : ''}${where ? ` in ${esc(where)}` : ''}${camera ? ` with a ${esc(camera)}` : ''}.</p>`
+      + exifLine(photo)
       + (tags ? `<ul>${tags}</ul>` : '')
       + `<p>${link(newer, 'Newer')}${link(older, 'Older')}</p>`
+      + (moreLinks ? `<h2>More photographs${where ? ` from ${esc(where)}` : ''}</h2><ul>${moreLinks}</ul>` : '')
       + `<p><a href="/work">Work with ${esc(siteConfig.name)}</a></p></article></main>`
+  }
+
+  // Descriptive alt text: what it is and where, not just the (often generic) title.
+  function photoAlt(photo: PhotoManifestItem, name: string): string {
+    const where = photoPlace(photo)
+    const tags = (photo.tags || []).slice(0, 3).join(', ')
+    const parts = [name]
+    if (tags && !name.toLowerCase().includes(tags.toLowerCase())) parts.push(tags)
+    if (where && !name.includes(where)) parts.push(where)
+    return parts.join(' - ')
+  }
+
+  // "Shot at 35mm, f/1.8, 1/250s, ISO 100 on a Sony A7 IV with a 35mm F1.8" - real, unique text per photo.
+  function exifLine(photo: PhotoManifestItem): string {
+    const e = photo.exif
+    if (!e) return ''
+    const bits: string[] = []
+    if (e.FocalLength) bits.push(String(e.FocalLength).replace(/\s*mm$/i, '') + 'mm')
+    if (e.FNumber) bits.push(`f/${e.FNumber}`)
+    if (e.ExposureTime) bits.push(`${e.ExposureTime}s`)
+    if (e.ISO) bits.push(`ISO ${e.ISO}`)
+    const lens = e.LensModel ? ` Lens: ${esc(e.LensModel)}.` : ''
+    return bits.length ? `<p>Settings: ${esc(bits.join(', '))}.${lens}</p>` : ''
+  }
+
+  // Every photo links to ~8 others (same place first, then same year, then closest in time).
+  // Without this, anything older than the 150 on the home page sits hundreds of clicks deep
+  // in the Newer/Older chain, which is one reason Google leaves such pages "Discovered, not indexed".
+  function buildRelated(sorted: PhotoManifestItem[], count = 8): Map<string, PhotoManifestItem[]> {
+    const usable = sorted.filter((p) => isSafeId(p.id))
+    const byPlace = new Map<string, PhotoManifestItem[]>()
+    const byYear = new Map<number, PhotoManifestItem[]>()
+    for (const p of usable) {
+      const place = photoPlace(p)
+      if (place) byPlace.set(place, [...(byPlace.get(place) ?? []), p])
+      const y = new Date(p.dateTaken).getFullYear()
+      if (!Number.isNaN(y)) byYear.set(y, [...(byYear.get(y) ?? []), p])
+    }
+    const out = new Map<string, PhotoManifestItem[]>()
+    usable.forEach((p) => {
+      const picked = new Map<string, PhotoManifestItem>()
+      const add = (list: PhotoManifestItem[] | undefined, spread: number) => {
+        if (!list || list.length === 0) return
+        // Start at a position derived from this photo so different photos get different neighbours.
+        const start = list.indexOf(p)
+        const step = Math.max(1, Math.floor(list.length / (count + 1)))
+        for (let k = 1; k <= list.length && picked.size < count && spread > 0; k++) {
+          const cand = list[(Math.max(start, 0) + k * step) % list.length]
+          if (cand.id !== p.id && !picked.has(cand.id)) {
+            picked.set(cand.id, cand)
+            spread--
+          }
+        }
+      }
+      add(byPlace.get(photoPlace(p)), 4)
+      add(byYear.get(new Date(p.dateTaken).getFullYear()), count)
+      // Fallback (no place/year metadata): spread across the whole portfolio.
+      add(usable, count)
+      out.set(p.id, [...picked.values()].slice(0, count))
+    })
+    return out
   }
 
   // Highest rated first, then newest. Used for the hire page's "Selected work".
@@ -479,7 +551,9 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
   }
 
   function sitemapXml(photos: PhotoManifestItem[]): string {
-    const now = new Date().toISOString()
+    // Google ignores <lastmod> once it learns it always equals "now", so use the newest photo change instead.
+    const newest = photos.map((p) => dateMsOf(p.lastModified)).filter((n) => n > 0)
+    const now = newest.length ? new Date(Math.max(...newest)).toISOString() : new Date().toISOString()
     const urls = [
       `  <url>\n    <loc>${xml(`${baseUrl}/`)}</loc>\n    <lastmod>${now}</lastmod>\n    <priority>1.0</priority>\n  </url>`,
       `  <url>\n    <loc>${xml(`${baseUrl}/work`)}</loc>\n    <lastmod>${now}</lastmod>\n    <priority>0.9</priority>\n  </url>`,
@@ -498,6 +572,11 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
     ]
     return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urls.join('\n')}\n</urlset>\n`
   }
+}
+
+function dateMsOf(value?: string): number {
+  const ms = value ? new Date(value).getTime() : 0
+  return Number.isNaN(ms) ? 0 : ms
 }
 
 function esc(value: string): string {
