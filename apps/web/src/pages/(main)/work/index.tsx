@@ -95,7 +95,7 @@ export const Component = () => {
   // (The gallery's own title is built the same way in plugins/vite/seo.ts.)
   useEffect(() => {
     const homeTitle = `${siteConfig.name} | Omaha Candid & Architecture Photographer`
-    document.title = `Working together | ${siteConfig.name}`
+        document.title = `Work with ${siteConfig.name} | Omaha Candid & Architecture Photographer`
     return () => {
       document.title = homeTitle
     }
