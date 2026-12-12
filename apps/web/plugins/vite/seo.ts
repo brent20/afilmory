@@ -112,7 +112,7 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
 
     // 2. Hire page
     const workMeta: PageMeta = {
-      title: `Work with ${siteConfig.name} | Omaha Architecture Photographer`,
+      title: `Work with ${siteConfig.name} | Omaha Candid & Architecture Photographer`,
       description: clip(
         `Work with ${siteConfig.name} on architecture, interior, landscape and candid photography${inPlace}. Have a project in mind? Get in touch.`,
         160,
