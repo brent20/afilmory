@@ -2,7 +2,7 @@
   "name": "Brent Saltzman",
   "title": "Brent Saltzman",
   "description": "Brent Saltzman is a photographer specializing in architecture, landscape and candid, unposed moments.",
-  "url": "https://photography.brentsaltzman.com/",
+  "url": "https://photography.brentsaltzman.com",
   "accentColor": "#56817A",
   "viewer": {
     "regions": {
@@ -18,7 +18,7 @@
   "social": {
     "github": "",
     "twitter": "",
-    "contact": "https://photography.brentsaltzman.com/work/",
+    "contact": "https://photography.brentsaltzman.com/work",
     "usage": "https://photography.brentsaltzman.com/photography-rights"
   },
   "feed": {
