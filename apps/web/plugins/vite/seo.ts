@@ -189,7 +189,7 @@ export function createSeoPlugin(siteConfig: SiteConfig): Plugin {
     if (!existsSync(path.join(outDir, 'robots.txt'))) {
       writeFileSync(
         path.join(outDir, 'robots.txt'),
-        `User-agent: *\nAllow: /\nDisallow: /_s/\n\nSitemap: ${baseUrl}/sitemap.xml\n`,
+                `User-agent: *\nAllow: /\nDisallow: /_s/\nDisallow: /*?\n\nSitemap: ${baseUrl}/sitemap.xml\n`,
       )
     }
 
