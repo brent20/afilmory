@@ -3,11 +3,12 @@ import clsx from 'clsx'
 import { useAtomValue } from 'jotai'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RemoveScroll } from 'react-remove-scroll'
+import { useParams } from 'react-router'
 
 import { isHydrationEnded } from '~/atoms/hydration'
 import { setViewer, viewerAtom } from '~/atoms/viewer'
 import { NotFound } from '~/components/common/NotFound'
-import { useContextPhotos, usePhotoViewer } from '~/hooks/usePhotoViewer'
+import { useContextPhotos, usePhotos, usePhotoViewer } from '~/hooks/usePhotoViewer'
 import { useTitle } from '~/hooks/useTitle'
 import { deriveAccentFromSources } from '~/lib/color'
 import { PhotoViewer } from '~/modules/viewer'
@@ -16,6 +17,19 @@ export const Component = () => {
   const photoViewer = usePhotoViewer()
   const viewerState = useAtomValue(viewerAtom)
   const photos = useContextPhotos()
+  const allPhotos = usePhotos()
+  const { photoId: urlPhotoId } = useParams()
+  // An unknown photo id (renamed or removed photo, old link) used to fall back to showing the newest photo
+  // with a 200 status. Show the not-found page instead and tell search engines not to index it.
+  const isUnknownPhoto = !!urlPhotoId && !allPhotos.some((p) => p.id === urlPhotoId)
+  useEffect(() => {
+    if (!isUnknownPhoto) return
+    const robots = document.createElement('meta')
+    robots.name = 'robots'
+    robots.content = 'noindex'
+    document.head.append(robots)
+    return () => robots.remove()
+  }, [isUnknownPhoto])
   const [disableEntryTransition] = useState(() => !isHydrationEnded())
 
   const [ref, setRef] = useState<HTMLElement | null>(null)
@@ -131,7 +145,7 @@ export const Component = () => {
     }
   }, [photoViewer.currentIndex, photos])
 
-  if (!photos[photoViewer.currentIndex]) {
+  if (isUnknownPhoto || !photos[photoViewer.currentIndex]) {
     return <NotFound />
   }
 
