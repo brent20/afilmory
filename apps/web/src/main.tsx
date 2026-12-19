@@ -29,8 +29,9 @@ const SHARE_SLUG = /^[a-z0-9][a-z0-9_-]{7,63}$/
 
 async function loadShare(): Promise<void> {
   try {
-    const slug = new URLSearchParams(window.location.search).get('s')?.trim().toLowerCase()
-    if (!slug || !SHARE_SLUG.test(slug)) return
+    const rawSlug = new URLSearchParams(window.location.search).get('s')?.trim()
+    const slug = rawSlug?.toLowerCase()
+    if (!rawSlug || !slug || !SHARE_SLUG.test(slug)) return
 
     const res = await fetch(`/_s/${slug}.json`, { cache: 'no-store' })
     if (!res.ok) return
@@ -40,7 +41,7 @@ async function loadShare(): Promise<void> {
     if (!manifest || !Array.isArray(manifest.data)) return
 
     ;(window as unknown as { __MANIFEST__?: unknown }).__MANIFEST__ = manifest
-    markPrivateShare()
+    markPrivateShare(rawSlug)
 
     const robots = document.createElement('meta')
     robots.name = 'robots'

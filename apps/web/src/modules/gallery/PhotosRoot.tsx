@@ -124,6 +124,9 @@ export const PhotosRoot = () => {
 
   const hasActiveFilters = useHasActiveFilters()
 
+  // Private share pages only show the shared photos, so the collection links and tiles are hidden.
+  const showCollections = COLLECTIONS_ENABLED && !isPrivateShare()
+
   // Canvas view is full screen and always shows every photo, so it skips the grid extras below.
   if (viewMode === 'canvas') {
     return (
@@ -159,7 +162,7 @@ export const PhotosRoot = () => {
           GALLERY_ROOMY_LAYOUT ? (hasActiveFilters ? 'mt-10' : 'mt-20') : !hasActiveFilters && 'mt-12',
         )}
       >
-        {COLLECTIONS_ENABLED && <CollectionsNav />}
+        {showCollections && <CollectionsNav />}
 
         {viewMode === 'list' ? (
           <ListView photos={photos} />
@@ -185,7 +188,7 @@ export const PhotosRoot = () => {
           </div>
         )}
 
-        {COLLECTIONS_ENABLED && <CollectionTiles />}
+        {showCollections && <CollectionTiles />}
 
         <GalleryFooter />
       </div>

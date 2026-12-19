@@ -22,6 +22,7 @@ import { isPrivateShare } from '~/lib/private-share'
 import { UserAvatar } from '../../social/comments/UserAvatar'
 import { useEffectiveViewMode } from '../canvas/useEffectiveViewMode'
 import { ViewPanel } from '../panels/ViewPanel'
+import { PrivateDownloadAllButton } from './PrivateDownloadAllButton'
 import { ActionIconButton, resolveSocialUrl } from './utils'
 
 export const PageHeaderRight = () => {
@@ -68,6 +69,8 @@ export const PageHeaderRight = () => {
                 onClick={() => navigate('/metrics')}
               />
             )}
+            {/* Private share pages only: download every shared photo as one zip */}
+            <PrivateDownloadAllButton />
           </>
         )}
 
