@@ -5,8 +5,8 @@
  * (see download-clean.ts): the original file is kept, all metadata is removed
  * except creator, copyright, contact details, usage terms and orientation.
  *
- * Big galleries are split into batches (30 photos or ~150 MB per zip, whichever
- * comes first). Each batch is fetched, zipped, downloaded and released from
+ * Big galleries are split into batches of about 150 MB per zip (by file size only,
+ * with no limit on the number of photos). Each batch is fetched, zipped, downloaded and released from
  * memory before the next one starts. Every photo is fetched with a timeout and
  * automatic retries, and photos that still fail are tried once more at the end
  * of their batch and then listed in MISSING_FILES.txt in the last zip.
@@ -53,7 +53,7 @@ export interface ShareZipResult {
 }
 
 export interface ShareZipOptions {
-  /** Max photos per zip. */
+  /** Optional max photos per zip. No limit by default. */
   batchSize?: number
   /** Max total original size per zip, in bytes (when photo sizes are known). */
   batchBytes?: number
@@ -72,7 +72,7 @@ export interface ShareZipOptions {
 }
 
 const DEFAULTS: Required<ShareZipOptions> = {
-  batchSize: 30,
+  batchSize: Infinity,
   batchBytes: 150 * 1024 * 1024,
   concurrency: 3,
   timeoutMs: 60_000,
@@ -81,6 +81,9 @@ const DEFAULTS: Required<ShareZipOptions> = {
   retryPassDelayMs: 3000,
   batchGapMs: 1500,
 }
+
+/** Used for photos with no known size, so a gallery without sizes still gets split. */
+const UNKNOWN_SIZE_BYTES = 3 * 1024 * 1024
 
 const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
@@ -261,7 +264,7 @@ export function splitIntoBatches<T extends { size?: number }>(
   let bytes = 0
 
   for (const photo of photos) {
-    const size = photo.size || 0
+    const size = photo.size || UNKNOWN_SIZE_BYTES
 
     if (current.length > 0 && (current.length >= maxCount || bytes + size > maxBytes)) {
       batches.push(current)
