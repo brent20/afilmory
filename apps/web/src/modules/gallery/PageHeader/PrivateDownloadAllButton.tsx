@@ -25,41 +25,37 @@ export const PrivateDownloadAllButton = () => {
     const photos = photoLoader.getPhotos()
     if (photos.length === 0) return
 
-    const { downloadSharePhotosZip, estimateShareZipBytes, isShareZipTooLarge } = await import('~/lib/download-share-zip')
+    const { countShareZips, downloadSharePhotosZip } = await import('~/lib/download-share-zip')
 
-    if (isShareZipTooLarge(photos)) {
-      toast.error(t('photo.downloadAllTooLarge'))
-      return
-    }
-
-    // Very large shares can use a lot of memory, so check first.
-    const gigabytes = estimateShareZipBytes(photos) / 1024 / 1024 / 1024
-    if (gigabytes > 1.5 && !window.confirm(t('photo.downloadAllConfirm', { size: gigabytes.toFixed(1) }))) {
+    // Big galleries come as several zip files. Say so first, because the browser
+    // may also ask to allow multiple downloads.
+    const zipCount = countShareZips(photos)
+    if (zipCount > 1 && !window.confirm(t('photo.downloadAllConfirm', { count: photos.length, zips: zipCount }))) {
       return
     }
 
     busyRef.current = true
     setBusy(true)
 
-    const toastId = toast.loading(t('photo.downloadAllProgress', { done: 0, total: photos.length }))
+    const toastId = toast.loading(t('photo.downloadAllProgress', { batch: 1, batches: zipCount, done: 0, total: photos.length }))
 
     try {
       const result = await downloadSharePhotosZip(
         photos,
         getPrivateShareSlug() || 'photos',
-        ({ done, total }) => {
-          toast.loading(t('photo.downloadAllProgress', { done, total }), { id: toastId })
+        ({ done, total, batch, batches }) => {
+          toast.loading(t('photo.downloadAllProgress', { batch, batches, done, total }), { id: toastId })
         },
       )
 
       if (result.failed > 0) {
-        toast.warning(t('photo.downloadAllPartial', { failed: result.failed, added: result.added }), { id: toastId })
+        toast.warning(t('photo.downloadAllPartial', { failed: result.failed, added: result.added }), { id: toastId, duration: 20_000 })
       }
       else if (result.unstripped > 0) {
-        toast.info(t('photo.downloadAllUnstripped', { count: result.unstripped }), { id: toastId })
+        toast.info(t('photo.downloadAllUnstripped', { count: result.unstripped }), { id: toastId, duration: 10_000 })
       }
       else {
-        toast.success(t('photo.downloadAllDone'), { id: toastId })
+        toast.success(t('photo.downloadAllDone', { count: result.added, zips: result.zips }), { id: toastId, duration: 8000 })
       }
     }
     catch (error) {

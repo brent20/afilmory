@@ -1,11 +1,17 @@
 /**
- * Download every photo of a private share as one .zip file.
+ * Download every photo of a private share as .zip files.
  *
  * Each photo goes through the same cleaning as the single-photo download
  * (see download-clean.ts): the original file is kept, all metadata is removed
  * except creator, copyright, contact details, usage terms and orientation.
  *
- * The zip is built in the browser. JPEG files are already compressed, so the
+ * Big galleries are split into batches (30 photos or ~150 MB per zip, whichever
+ * comes first). Each batch is fetched, zipped, downloaded and released from
+ * memory before the next one starts. Every photo is fetched with a timeout and
+ * automatic retries, and photos that still fail are tried once more at the end
+ * of their batch and then listed in MISSING_FILES.txt in the last zip.
+ *
+ * The zips are built in the browser. JPEG files are already compressed, so a
  * zip simply "stores" them without compressing, which is fast and needs no
  * extra library.
  */
@@ -27,23 +33,56 @@ interface ZipEntry {
 }
 
 export interface ShareZipProgress {
+  /** Photos finished so far, across all zips. */
   done: number
   total: number
+  /** The zip being prepared (1-based). */
+  batch: number
+  batches: number
 }
 
 export interface ShareZipResult {
-  /** Photos that made it into the zip. */
+  /** Photos that made it into a zip. */
   added: number
-  /** Photos that could not be downloaded. */
+  /** Photos that could not be downloaded, even after retries. */
   failed: number
   /** Non-JPEG files that were added as they are (their metadata could not be removed). */
   unstripped: number
+  /** Number of zip files that were downloaded. */
+  zips: number
 }
 
-/** Classic zip files stop working at 4 GB or 65,535 files. Stay safely below. */
-const MAX_ZIP_BYTES = 3.5 * 1024 * 1024 * 1024
-const MAX_ZIP_FILES = 65_000
-const CONCURRENCY = 3
+export interface ShareZipOptions {
+  /** Max photos per zip. */
+  batchSize?: number
+  /** Max total original size per zip, in bytes (when photo sizes are known). */
+  batchBytes?: number
+  /** Photos fetched at the same time. */
+  concurrency?: number
+  /** Give up on one request after this long. */
+  timeoutMs?: number
+  /** Tries per photo, per pass. */
+  attempts?: number
+  /** First wait before a retry. It doubles each time. */
+  retryDelayMs?: number
+  /** Wait before the last-chance pass over failed photos. */
+  retryPassDelayMs?: number
+  /** Wait between two zip downloads, so browsers do not block them. */
+  batchGapMs?: number
+}
+
+const DEFAULTS: Required<ShareZipOptions> = {
+  batchSize: 30,
+  batchBytes: 150 * 1024 * 1024,
+  concurrency: 3,
+  timeoutMs: 60_000,
+  attempts: 3,
+  retryDelayMs: 1000,
+  retryPassDelayMs: 3000,
+  batchGapMs: 1500,
+}
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms))
 
 const textEncoder = new TextEncoder()
 
@@ -209,41 +248,140 @@ const safeFileName = (value: string): string =>
 export const estimateShareZipBytes = (photos: ZipPhoto[]): number =>
   photos.reduce((sum, photo) => sum + (photo.size || 0), 0)
 
-export const isShareZipTooLarge = (photos: ZipPhoto[]): boolean =>
-  photos.length > MAX_ZIP_FILES || estimateShareZipBytes(photos) > MAX_ZIP_BYTES
+/** Split photos into zip-sized groups: max N photos or ~X bytes, whichever comes first. */
+export function splitIntoBatches<T extends { size?: number }>(
+  photos: T[],
+  options: Pick<ShareZipOptions, 'batchSize' | 'batchBytes'> = {},
+): T[][] {
+  const maxCount = options.batchSize ?? DEFAULTS.batchSize
+  const maxBytes = options.batchBytes ?? DEFAULTS.batchBytes
+
+  const batches: T[][] = []
+  let current: T[] = []
+  let bytes = 0
+
+  for (const photo of photos) {
+    const size = photo.size || 0
+
+    if (current.length > 0 && (current.length >= maxCount || bytes + size > maxBytes)) {
+      batches.push(current)
+      current = []
+      bytes = 0
+    }
+
+    current.push(photo)
+    bytes += size
+  }
+
+  if (current.length > 0) batches.push(current)
+
+  return batches
+}
+
+class FatalFetchError extends Error {}
+
+/** Fetch one file with a timeout and automatic retries (network errors, 408, 429, 5xx). */
+async function fetchBytes(url: string, opts: Required<ShareZipOptions>): Promise<Uint8Array> {
+  let lastError: unknown
+
+  for (let attempt = 0; attempt < opts.attempts; attempt++) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), opts.timeoutMs)
+
+    try {
+      const response = await fetch(url, { signal: controller.signal })
+
+      if (!response.ok) {
+        const retryable = response.status === 408 || response.status === 429 || response.status >= 500
+
+        if (!retryable) throw new FatalFetchError(`Download failed (${response.status})`)
+
+        throw new Error(`Download failed (${response.status})`)
+      }
+
+      return new Uint8Array(await response.arrayBuffer())
+    }
+    catch (error) {
+      lastError = error
+
+      if (error instanceof FatalFetchError) break
+    }
+    finally {
+      clearTimeout(timer)
+    }
+
+    if (attempt < opts.attempts - 1) await sleep(opts.retryDelayMs * 2 ** attempt)
+  }
+
+  throw lastError instanceof Error ? lastError : new Error('Download failed')
+}
+
+function triggerDownload(blob: Blob, fileName: string) {
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+
+  link.href = url
+  link.download = fileName
+
+  document.body.append(link)
+  link.click()
+  link.remove()
+
+  // Give the browser time to start saving, then release the memory.
+  setTimeout(() => URL.revokeObjectURL(url), 60_000)
+}
+
+const zipFileName = (shareName: string, batch: number, batches: number): string => {
+  const base = safeFileName(shareName)
+
+  if (batches === 1) return `${base}.zip`
+
+  const width = String(batches).length
+  const pad = (value: number) => String(value).padStart(width, '0')
+
+  return `${base}-part-${pad(batch)}-of-${pad(batches)}.zip`
+}
+
+/** How many zip files a gallery will be split into. */
+export const countShareZips = (photos: ZipPhoto[], options: ShareZipOptions = {}): number =>
+  splitIntoBatches(photos, options).length
 
 /**
- * Fetch, clean and zip all photos, then start the download.
- * The file is named "<shareName>.zip".
+ * Fetch, clean and zip all photos in batches, downloading one zip per batch.
+ * A single-batch gallery is named "<shareName>.zip"; larger ones
+ * "<shareName>-part-1-of-8.zip" and so on.
  */
 export async function downloadSharePhotosZip(
   photos: ZipPhoto[],
   shareName: string,
   onProgress?: (progress: ShareZipProgress) => void,
+  options: ShareZipOptions = {},
 ): Promise<ShareZipResult> {
+  const opts: Required<ShareZipOptions> = { ...DEFAULTS, ...options }
+  const batches = splitIntoBatches(photos, opts)
   const total = photos.length
-  const results: (ZipEntry | null)[] = Array.from({ length: total }, () => null)
 
-  let next = 0
   let done = 0
-  let failed = 0
+  let added = 0
   let unstripped = 0
+  let zips = 0
 
-  onProgress?.({ done, total })
+  const missing: string[] = []
 
-  const worker = async () => {
-    while (next < total) {
-      const index = next++
-      const photo = photos[index]
+  for (const [batchIndex, batch] of batches.entries()) {
+    const isLast = batchIndex === batches.length - 1
+    const results: (ZipEntry | null)[] = Array.from({ length: batch.length }, () => null)
+    const failedIndexes: number[] = []
+
+    const report = () => onProgress?.({ done, total, batch: batchIndex + 1, batches: batches.length })
+
+    report()
+
+    const fetchOne = async (index: number): Promise<boolean> => {
+      const photo = batch[index]
 
       try {
-        const response = await fetch(photo.originalUrl)
-
-        if (!response.ok) {
-          throw new Error(`Download failed (${response.status})`)
-        }
-
-        const original = new Uint8Array(await response.arrayBuffer())
+        const original = await fetchBytes(photo.originalUrl, opts)
 
         const cleaned = cleanJpeg(original, {
           artist: photo.exif?.Artist || undefined,
@@ -252,49 +390,92 @@ export async function downloadSharePhotosZip(
 
         if (!cleaned) unstripped++
 
-        results[index] = {
-          name: fileNameFor(photo),
-          data: cleaned ?? original,
-        }
+        results[index] = { name: fileNameFor(photo), data: cleaned ?? original }
+
+        return true
       }
       catch (error) {
-        failed++
-        console.error('Failed to add photo to zip:', photo.id, error)
+        console.error('Failed to fetch photo for zip:', photo.id, error)
+
+        return false
       }
-
-      done++
-      onProgress?.({ done, total })
     }
+
+    // Pass 1: a few photos at a time.
+    let next = 0
+
+    const worker = async () => {
+      while (next < batch.length) {
+        const index = next++
+
+        if (await fetchOne(index)) {
+          done++
+          report()
+        }
+        else {
+          failedIndexes.push(index)
+        }
+      }
+    }
+
+    await Promise.all(
+      Array.from({ length: Math.min(opts.concurrency, batch.length) }, () => worker()),
+    )
+
+    // Pass 2: last chance for the failures, one at a time after a short pause.
+    if (failedIndexes.length > 0) {
+      await sleep(opts.retryPassDelayMs)
+
+      for (const index of failedIndexes.sort((a, b) => a - b)) {
+        if (!(await fetchOne(index))) {
+          missing.push(fileNameFor(batch[index]))
+        }
+
+        done++
+        report()
+      }
+    }
+
+    const used = new Set<string>()
+    const entries: ZipEntry[] = []
+
+    for (const entry of results) {
+      if (!entry) continue
+      entries.push({ ...entry, name: uniqueName(entry.name, used) })
+    }
+
+    added += entries.length
+
+    if (isLast && missing.length > 0 && added > 0) {
+      const note = [
+        'These photos could not be downloaded. Please try again later.',
+        '',
+        ...missing,
+        '',
+      ].join('\r\n')
+
+      entries.push({
+        name: uniqueName('MISSING_FILES.txt', used),
+        data: textEncoder.encode(note),
+      })
+    }
+
+    if (entries.length === 0) continue
+
+    // Wait between downloads so the browser does not treat them as a flood.
+    if (zips > 0) await sleep(opts.batchGapMs)
+
+    triggerDownload(buildZip(entries), zipFileName(shareName, batchIndex + 1, batches.length))
+    zips++
+
+    // Release this batch before starting the next one.
+    results.fill(null)
+    entries.length = 0
   }
 
-  await Promise.all(
-    Array.from({ length: Math.min(CONCURRENCY, total) }, () => worker()),
-  )
-
-  const used = new Set<string>()
-  const entries: ZipEntry[] = []
-
-  for (const entry of results) {
-    if (!entry) continue
-    entries.push({ ...entry, name: uniqueName(entry.name, used) })
-  }
-
-  if (entries.length === 0) {
+  if (added === 0) {
     throw new Error('No photos could be downloaded')
   }
 
-  const blob = buildZip(entries)
-  const url = URL.createObjectURL(blob)
-  const link = document.createElement('a')
-
-  link.href = url
-  link.download = `${safeFileName(shareName)}.zip`
-
-  document.body.append(link)
-  link.click()
-  link.remove()
-
-  setTimeout(() => URL.revokeObjectURL(url), 60_000)
-
-  return { added: entries.length, failed, unstripped }
+  return { added, failed: missing.length, unstripped, zips }
 }
