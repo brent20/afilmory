@@ -3,7 +3,7 @@ import { useAtom, useSetAtom } from 'jotai'
 import { useTranslation } from 'react-i18next'
 import { useNavigate } from 'react-router'
 
-import { gallerySettingAtom, isCommandPaletteOpenAtom } from '~/atoms/app'
+import { DEFAULT_SORT_ORDER, gallerySettingAtom, isCommandPaletteOpenAtom } from '~/atoms/app'
 
 import { ResponsiveActionButton } from './components/ActionButton'
 import { ViewPanel } from './panels/ViewPanel'
@@ -15,7 +15,7 @@ export const ActionGroup = () => {
   const navigate = useNavigate()
 
   // 计算视图设置是否有自定义配置
-  const hasViewCustomization = gallerySetting.sortOrder !== 'desc'
+  const hasViewCustomization = gallerySetting.sortOrder !== DEFAULT_SORT_ORDER
 
   // 计算过滤器数量
   const filterCount
