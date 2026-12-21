@@ -21,6 +21,7 @@ import {
   TablerAperture,
 } from '~/icons'
 import { convertExifGPSToDecimal } from '~/lib/map-utils'
+import { isPrivateShare } from '~/lib/private-share'
 import { getRenderablePhotoRegions } from '~/modules/viewer/photo-region-bounds'
 
 import { ExifRowGroup, ExifSection } from './ExifSection'
@@ -70,6 +71,7 @@ const rowIconClassName = 'shrink-0 text-sm text-white/70'
 // Row icons. Same method as the camera row: an `i-mingcute-*` class + `rowIconClassName`.
 // (Keep the class names as full literals so the icon plugin can find them.)
 const icons = {
+  title: <i className={`i-mingcute-text-line ${rowIconClassName}`} />,
   time: <i className={`i-mingcute-time-line ${rowIconClassName}`} />,
   copyright: <i className={`i-mingcute-information-line ${rowIconClassName}`} />,
   camera: <i className={`i-mingcute-camera-line ${rowIconClassName}`} />,
@@ -109,6 +111,16 @@ const FULL_FRAME_TOLERANCE = 0.03
 const GPS_DECIMALS = 3
 const roundCoordinate = (value: number) => Number(value.toFixed(GPS_DECIMALS))
 const formatCoordinate = (value: number, ref: string) => `${Math.abs(value).toFixed(GPS_DECIMALS)}° ${ref}`
+
+// Photos without a Lightroom or AI title are titled after their file, so those are hidden.
+// The builder tidies the file name first (drops dates and view counts, turns _ and - into spaces),
+// so compare against both the raw and the tidied name.
+const isFileNameTitle = (title: string, s3Key: string) => {
+  const fileName = (s3Key.split(/[/\\]/).pop() ?? '').replace(/\.[^.]+$/, '')
+  const tidiedName = fileName.replaceAll(/\d{4}-\d{2}-\d{2}[_-]?/g, '').replaceAll(/[_-]?\d+views?/gi, '')
+  const normalize = (value: string) => value.replaceAll(/[_-]+/g, ' ').trim().toLowerCase()
+  return [fileName, tidiedName].map(normalize).includes(normalize(title))
+}
 
 interface ExifPanelBaseProps {
   currentPhoto: PhotoManifestItem
@@ -270,6 +282,10 @@ export const ExifPanelContent: FC<ExifPanelContentProps> = ({
 
   const fx = formattedExifData
 
+  // The title is left out on private share galleries (?s=<keyword>), and when it's just the file name.
+  const title = currentPhoto.title?.trim()
+  const photoTitle = title && !isPrivateShare() && !isFileNameTitle(title, currentPhoto.s3Key) ? title : null
+
   // Chips at the top of the panel: aperture, shutter, ISO, focal length, then exposure compensation.
   // With an odd number of chips the last one spans the full width.
   const captureChips: CaptureChip[] = []
@@ -341,11 +357,12 @@ export const ExifPanelContent: FC<ExifPanelContentProps> = ({
           </div>
         )}
 
-        {fx && (fx.dateTime || fx.copyright) && (
+        {(photoTitle || fx?.dateTime || fx?.copyright) && (
           <ExifSection title={t('exif.basic.info')}>
             <ExifRowGroup>
-              {fx.dateTime && <Row icon={icons.time} label={t('exif.capture.time')} value={fx.dateTime} />}
-              {fx.copyright &&
+              {photoTitle && <Row icon={icons.title} label={t('exif.photo.title')} value={photoTitle} />}
+              {fx?.dateTime && <Row icon={icons.time} label={t('exif.capture.time')} value={fx.dateTime} />}
+              {fx?.copyright &&
                 (usageUrl ? (
                   <LinkRow
                     icon={icons.copyright}
