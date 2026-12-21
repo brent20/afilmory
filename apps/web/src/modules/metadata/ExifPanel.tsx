@@ -360,7 +360,7 @@ export const ExifPanelContent: FC<ExifPanelContentProps> = ({
         {(photoTitle || fx?.dateTime || fx?.copyright) && (
           <ExifSection title={t('exif.basic.info')}>
             <ExifRowGroup>
-              {photoTitle && <Row icon={icons.title} label={t('exif.photo.title')} value={photoTitle} />}
+              {photoTitle && <Row icon={icons.title} label="Title" value={photoTitle} />}
               {fx?.dateTime && <Row icon={icons.time} label={t('exif.capture.time')} value={fx.dateTime} />}
               {fx?.copyright &&
                 (usageUrl ? (
