@@ -24,6 +24,13 @@ import { ClusterPool } from '../worker/cluster-pool.js'
 import type { TaskCompletedPayload } from '../worker/pool.js'
 import { WorkerPool } from '../worker/pool.js'
 
+/**
+ * Camera model names to rewrite, keyed by what the camera writes into EXIF.
+ */
+const CAMERA_MODEL_ALIASES: Record<string, string> = {
+  'Canon EOS R6m2': 'Canon EOS R6 Mark II',
+}
+
 export interface BuilderOptions {
   isForceMode: boolean
   isForceManifest: boolean
@@ -471,6 +478,10 @@ export class AfilmoryBuilder {
         })
       }
 
+      // Rename camera models here so every page reads the same name. This covers
+      // photos reused from the existing manifest too.
+      this.applyCameraModelAliases(manifest)
+
       // 生成相机和镜头集合
       const cameras = this.generateCameraCollection(manifest)
       const lenses = this.generateLensCollection(manifest)
@@ -838,6 +849,15 @@ export class AfilmoryBuilder {
       ...item,
       keywords,
       regions,
+    }
+  }
+
+  private applyCameraModelAliases(manifest: PhotoManifestItem[]): void {
+    for (const photo of manifest) {
+      const alias = CAMERA_MODEL_ALIASES[photo.exif?.Model?.trim() ?? '']
+      if (photo.exif && alias) {
+        photo.exif.Model = alias
+      }
     }
   }
 
