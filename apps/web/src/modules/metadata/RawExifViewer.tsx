@@ -27,7 +27,7 @@ const parseRawExifData = (rawData: string): ParsedExifData => {
     const value = line.slice(Math.max(0, colonIndex + 1)).trim()
 
     if (key && value) {
-      data[key] = value
+      data[key] = value.replace('Canon EOS R6m2', 'Canon EOS R6 Mark II')
     }
   }
 
