@@ -217,8 +217,9 @@ function buildDescription(photo: PhotoManifestItem): string {
 
   if (photo.exif) {
     const exifParts: string[] = []
-    if (photo.exif.Model) {
-      exifParts.push(escapeXml(photo.exif.Model))
+    const camera = [photo.exif.Make, photo.exif.Model].filter(Boolean).join(' ')
+    if (camera) {
+      exifParts.push(escapeXml(camera))
     }
     if (photo.exif.LensModel) {
       exifParts.push(escapeXml(photo.exif.LensModel))

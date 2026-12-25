@@ -478,9 +478,9 @@ export class AfilmoryBuilder {
         })
       }
 
-      // Rename camera models here so every page reads the same name. This covers
+      // Clean up camera models here so every page reads the same name. This covers
       // photos reused from the existing manifest too.
-      this.applyCameraModelAliases(manifest)
+      this.normalizeCameraModels(manifest)
 
       // 生成相机和镜头集合
       const cameras = this.generateCameraCollection(manifest)
@@ -852,12 +852,21 @@ export class AfilmoryBuilder {
     }
   }
 
-  private applyCameraModelAliases(manifest: PhotoManifestItem[]): void {
-    for (const photo of manifest) {
-      const alias = CAMERA_MODEL_ALIASES[photo.exif?.Model?.trim() ?? '']
-      if (photo.exif && alias) {
-        photo.exif.Model = alias
+  private normalizeCameraModels(manifest: PhotoManifestItem[]): void {
+    for (const { exif } of manifest) {
+      if (!exif?.Model) continue
+
+      let model = exif.Model.trim()
+      model = CAMERA_MODEL_ALIASES[model] ?? model
+
+      // Canon repeats the maker in the model ("Canon" + "Canon EOS R6"), and pages
+      // show the two joined, so drop it from the model.
+      const make = exif.Make?.trim()
+      if (make && model.toLowerCase().startsWith(`${make.toLowerCase()} `)) {
+        model = model.slice(make.length).trim()
       }
+
+      exif.Model = model
     }
   }
 

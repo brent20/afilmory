@@ -103,7 +103,7 @@ const searchPhotos = (photos: ReturnType<typeof photoLoader.getPhotos>, query: s
     const matchesDescription = photo.description?.toLowerCase().includes(lowerQuery)
     const matchesTags = photo.tags?.some(tag => tag.toLowerCase().includes(lowerQuery))
     const matchesCamera
-      = photo.exif?.Make?.toLowerCase().includes(lowerQuery) || photo.exif?.Model?.toLowerCase().includes(lowerQuery)
+      = `${photo.exif?.Make ?? ''} ${photo.exif?.Model ?? ''}`.toLowerCase().includes(lowerQuery)
     const matchesLens = photo.exif?.LensModel?.toLowerCase().includes(lowerQuery)
     const locationTokens = getLocationTokens(photo.location)
     const matchesLocation = locationTokens.some(token => token.toLowerCase().includes(lowerQuery))
@@ -354,7 +354,7 @@ export const CommandPalette = ({ isOpen, onClose }: CommandPaletteProps) => {
           id: `photo-${photo.id}`,
           type: 'photo',
           title: photo.title || photo.id,
-          subtitle: photo.description || locationSubtitle || `${photo.exif?.Model || 'Photo'}`,
+          subtitle: photo.description || locationSubtitle || [photo.exif?.Make, photo.exif?.Model].filter(Boolean).join(' ') || 'Photo',
           icon: (
             <img src={photo.thumbnailUrl} alt={photo.title || 'Photo'} className="h-7 w-7 rounded-md object-cover" />
           ),

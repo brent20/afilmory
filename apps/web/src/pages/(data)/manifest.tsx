@@ -198,8 +198,7 @@ export const Component = () => {
         photo.title?.toLowerCase().includes(term) ||
         photo.description?.toLowerCase().includes(term) ||
         photo.tags?.some((tag) => tag.toLowerCase().includes(term)) ||
-        photo.exif?.Make?.toLowerCase().includes(term) ||
-        photo.exif?.Model?.toLowerCase().includes(term),
+        `${photo.exif?.Make ?? ''} ${photo.exif?.Model ?? ''}`.toLowerCase().includes(term),
     )
   }, [photos, searchTerm])
 

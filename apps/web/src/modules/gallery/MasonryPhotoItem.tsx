@@ -60,8 +60,8 @@ export const MasonryPhotoItem = memo(({ data, width }: { data: PhotoManifest; wi
   // 使用共享的 EXIF 格式化函数
   const exifData = useMemo(() => formatExifData(data.exif ?? null), [data.exif])
 
-  // Camera model only (e.g. "ILCE-7M3"), falling back to "Make Model" if Model is missing
-  const cameraModel = data.exif?.Model?.trim() || exifData?.camera || null
+  // Make and model, falling back to Model if Make is missing
+  const cameraModel = exifData?.camera || data.exif?.Model?.trim() || null
 
   // 检查是否有视频内容（Live Photo 或 Motion Photo）
   const hasVideo = data.video !== undefined
