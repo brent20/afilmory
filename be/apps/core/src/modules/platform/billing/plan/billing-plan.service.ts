@@ -21,6 +21,7 @@ import type {
   BillingPlanQuota,
   BillingPlanQuotaOverride,
 } from './billing-plan.types'
+import { PhotoPackService } from './photo-pack.service'
 
 export function startOfUtcMonth(reference = new Date()): Date {
   return new Date(Date.UTC(reference.getUTCFullYear(), reference.getUTCMonth(), 1, 0, 0, 0, 0))
@@ -32,6 +33,7 @@ export class BillingPlanService {
     private readonly dbAccessor: DbAccessor,
     private readonly systemSettingService: SystemSettingService,
     private readonly billingUsageService: BillingUsageService,
+    private readonly photoPacks: PhotoPackService,
   ) {}
 
   async getCurrentPlanId(): Promise<BillingPlanId> {
@@ -47,8 +49,18 @@ export class BillingPlanService {
   async getQuotaForTenant(tenantId: string): Promise<BillingPlanQuota> {
     const planId = await this.resolvePlanIdForTenant(tenantId)
     const definition = BILLING_PLAN_DEFINITIONS[planId]
-    const overrides = await this.getPlanOverrides()
-    return this.applyOverrides(definition.quotas, overrides[planId])
+    const [overrides, packs] = await Promise.all([
+      this.getPlanOverrides(),
+      this.photoPacks.getActivePacks(tenantId, planId),
+    ])
+    const quota = this.applyOverrides(definition.quotas, overrides[planId])
+    // The monthly limit grows too: otherwise the new room could not be filled in the month it was bought.
+    return {
+      ...quota,
+      libraryItemLimit: quota.libraryItemLimit === null ? null : quota.libraryItemLimit + packs.photos,
+      monthlyAssetProcessLimit:
+        quota.monthlyAssetProcessLimit === null ? null : quota.monthlyAssetProcessLimit + packs.photos,
+    }
   }
 
   async getPlanIdForTenant(tenantId: string): Promise<BillingPlanId> {
@@ -125,24 +137,37 @@ export class BillingPlanService {
       return
     }
 
-    const quota = await this.getQuotaForTenant(tenantId)
-    if (!quota.monthlyAssetProcessLimit) {
+    const usage = await this.getMonthlyProcessUsage(tenantId)
+    if (!usage) {
       return
     }
 
-    const monthStart = startOfUtcMonth()
-    const used = await this.billingUsageService.getUsageTotal(tenantId, BILLING_USAGE_EVENT.PHOTO_ASSET_CREATED, {
-      since: monthStart,
-    })
-
-    if (used + incomingItems > quota.monthlyAssetProcessLimit) {
-      const remaining = Math.max(quota.monthlyAssetProcessLimit - used, 0)
+    const { limit, used } = usage
+    if (used + incomingItems > limit) {
+      const remaining = Math.max(limit - used, 0)
       throw quotaExceeded({
         reason: 'monthly_process',
         message: `当月新增照片额度不足，可用剩余：${remaining}，请求新增：${incomingItems}。升级订阅后即可提升限额。`,
-        details: { limit: quota.monthlyAssetProcessLimit, used, requested: incomingItems },
+        details: { limit, used, requested: incomingItems },
       })
     }
+  }
+
+  /** Photos the tenant may still add this month, or null when the plan sets no monthly limit. */
+  async getRemainingPhotoProcessing(tenantId: string): Promise<number | null> {
+    const usage = await this.getMonthlyProcessUsage(tenantId)
+    return usage ? Math.max(usage.limit - usage.used, 0) : null
+  }
+
+  private async getMonthlyProcessUsage(tenantId: string): Promise<{ limit: number, used: number } | null> {
+    const { monthlyAssetProcessLimit: limit } = await this.getQuotaForTenant(tenantId)
+    if (!limit) {
+      return null
+    }
+    const used = await this.billingUsageService.getUsageTotal(tenantId, BILLING_USAGE_EVENT.PHOTO_ASSET_CREATED, {
+      since: startOfUtcMonth(),
+    })
+    return { limit, used }
   }
 
   async ensureCustomDomainAllowance(tenantId: string, currentDomainCount: number): Promise<void> {

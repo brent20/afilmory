@@ -6,8 +6,10 @@ import {
   STORAGE_ACTIVE_PROVIDER_SETTING_KEY,
 } from '@core/modules/configuration/setting/storage-provider.constants'
 import { isByoStorageActive } from '@core/modules/configuration/setting/storage-provider.utils'
+import { SystemSettingService } from '@core/modules/configuration/system-setting/system-setting.service'
 import { TenantDomainService } from '@core/modules/platform/tenant/tenant-domain.service'
-import { and, eq, sql } from 'drizzle-orm'
+import { createLogger } from '@tsuki-hono/common'
+import { and, eq, lte, sql } from 'drizzle-orm'
 import { injectable } from 'tsyringe'
 
 import { BillingError } from '../billing.error'
@@ -16,11 +18,13 @@ import type {
   BillingProjection,
   BillingSubscriptionReconciliationInput,
 } from '../billing-domain.types'
+import { DEFAULT_MANAGED_STORAGE_PLAN_ID } from '../plan/storage-plan.constants'
 import {
   selectEffectiveEntitlement,
   shouldReleaseCustomDomains,
   subscriptionGrantsEntitlement,
 } from './billing-entitlement.policy'
+import { PhotoPackRenewalService } from './photo-pack-renewal.service'
 
 type BillingTransaction = Parameters<Parameters<ReturnType<DbAccessor['get']>['transaction']>[0]>[0]
 
@@ -31,10 +35,14 @@ interface TenantProjectionResult {
 
 @injectable()
 export class BillingEntitlementService {
+  private readonly logger = createLogger('BillingEntitlement')
+
   constructor(
     private readonly dbAccessor: DbAccessor,
     private readonly settings: SettingService,
     private readonly tenantDomains: TenantDomainService,
+    private readonly systemSettings: SystemSettingService,
+    private readonly packRenewals: PhotoPackRenewalService,
   ) {}
 
   async reconcileSubscription(input: BillingSubscriptionReconciliationInput): Promise<BillingProjection> {
@@ -263,6 +271,33 @@ export class BillingEntitlementService {
     })
   }
 
+  /** Checked again under the lock: the owner may have resumed the subscription since it was listed. */
+  async expireEndedSubscription(subscriptionId: string, tenantId: string): Promise<BillingProjection> {
+    return await this.runTenantTransaction(tenantId, async (tx) => {
+      const now = new Date().toISOString()
+      const ended = await tx
+        .update(billingSubscriptions)
+        .set({ status: 'expired', updatedAt: now })
+        .where(
+          and(
+            eq(billingSubscriptions.id, subscriptionId),
+            eq(billingSubscriptions.status, 'cancel_scheduled'),
+            lte(billingSubscriptions.periodEnd, now),
+          ),
+        )
+        .returning({ id: billingSubscriptions.id })
+      if (ended.length > 0) {
+        await tx
+          .update(billingEntitlements)
+          .set({ status: 'inactive', updatedAt: now })
+          .where(
+            and(eq(billingEntitlements.sourceType, 'subscription'), eq(billingEntitlements.sourceId, subscriptionId)),
+          )
+      }
+      return await this.projectWithTransaction(tx, tenantId)
+    })
+  }
+
   private async runTenantTransaction(
     tenantId: string,
     body: (tx: BillingTransaction) => Promise<TenantProjectionResult>,
@@ -277,6 +312,12 @@ export class BillingEntitlementService {
     // allowed to throw: the provider webhook retries and the tenant is already on free.
     if (result.downgradedToFree) {
       await this.tenantDomains.deleteDomainsForTenant(tenantId)
+    }
+    // The plan is already settled, so a failure here must not undo that: the hourly sweep tries again.
+    if (result.projection.applicationPlanId === 'free') {
+      await this.packRenewals.stopForTenant(tenantId).catch((error) => {
+        this.logger.error(`Failed to stop photo packs of tenant ${tenantId}`, error)
+      })
     }
     return result.projection
   }
@@ -303,9 +344,14 @@ export class BillingEntitlementService {
 
     const applicationPlan = selectEffectiveEntitlement(records.filter(record => record.kind === 'application_plan'))
     const storagePlan = selectEffectiveEntitlement(records.filter(record => record.kind === 'managed_storage'))
+    // Registration grants the free storage plan without an entitlement row, so it has to be restored
+    // here: otherwise buying Pro alone, or letting a storage plan lapse, would leave no storage at all.
+    const freeStoragePlanId = (await this.systemSettings.getManagedStorageProvider())
+      ? DEFAULT_MANAGED_STORAGE_PLAN_ID
+      : null
     const projection = {
       applicationPlanId: applicationPlan?.value ?? 'free',
-      storagePlanId: storagePlan?.value ?? null,
+      storagePlanId: storagePlan?.value ?? freeStoragePlanId,
     }
     await tx
       .update(tenants)
