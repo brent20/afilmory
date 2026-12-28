@@ -24,9 +24,13 @@ export const BLACK_AND_WHITE_TAG = 'Black & White'
 const TITLE_PROMPT_VERSION = 4
 const TITLE_MAX_WORDS = 5
 const TITLE_MAX_LENGTH = 40
+/** Extra tries for a photo whose title was taken or unusable. */
+const TITLE_RETRIES = 3
+/** A numbered title ("Harbor II"), written by the model or by the old duplicate handling. */
+const NUMBERED_TITLE = /\s(?:ii|iii|iv|v|vi|vii|viii|ix|x{1,9}(?:ix|iv|v?i{0,3}))$/i
 /** Example titles used in the prompt. If the model copies one, it is rejected and retried on a later build. */
 const EXAMPLE_TITLES = [
-  'pier, early',
+  'nets on the pier',
   'door number nine',
   'after the rain stopped',
   'one tree',
@@ -39,11 +43,12 @@ const CLICHE_WORDS =
   /\b(?:golden|ethereal|whispers?|whispering|dances?|dancing|tapestry|symphony|serene|serenity|timeless|captivating|dreamy|dreamlike|enchanted|enchanting|majestic|mystical|tranquil|tranquility|glimmer(?:ing)?|shimmer(?:ing)?|embrace|embracing|canvas|kaleidoscope|ballet|melody|haven|oasis|reverie|slumber|moments?|echoes?|glow(?:ing)?)\b/i
 const TITLE_INSTRUCTIONS = [
   'Write a short, understated title, the way a print is titled in a gallery: 1 to 5 words.',
-  'Either name the subject plainly, or hint at the moment with a small detail such as a time of day, a small action or a quiet object. One idea only, with at most one adjective.',
+  'Either name the subject plainly, or hint at the moment with a small detail such as a small action, a quiet object, a color or a shape. One idea only, with at most one adjective.',
   'Use sentence case: capitalize only the first word. No quotes and no ending punctuation; a comma in the middle is fine.',
   'Avoid poetic filler and clichés, such as golden, ethereal, whisper, dance, tapestry, symphony, serene, timeless, dreamy, glow, moment. Do not pile up adjectives and do not describe the light as a phrase like "in soft light".',
+  'Never number a title with digits or Roman numerals.',
   'Do not include place names unless they are readable in the photo, and never use dates, camera terms, or the words Photo, Image, Picture or Untitled.',
-  'The style is like these examples, which belong to other photos so never reuse them: Pier, early. Door number nine. After the rain stopped. One tree. Last tram home. Closed for the season.',
+  'The style is like these examples, which belong to other photos so never reuse them: Nets on the pier. Door number nine. After the rain stopped. One tree. Last tram home. Closed for the season.',
 ]
 
 // Color detection thresholds. Chroma = max(R,G,B) - min(R,G,B) per pixel (0-255).
@@ -215,6 +220,16 @@ export function buildTitlePrompt(): string {
   ].join('\n')
 }
 
+/** Prompt for another try after a title was taken or unusable. */
+export function buildRetryTitlePrompt(rejected: string[]): string {
+  if (rejected.length === 0) return buildTitlePrompt()
+  return [
+    buildTitlePrompt(),
+    `These titles are not available: ${rejected.join('; ')}.`,
+    'Choose a clearly different title about another detail in the photo. Do not just add a word or number to one of those.',
+  ].join('\n')
+}
+
 /** Sentence case: first letter capitalized, the rest lowercase, but "I" and "I'm" stay capital. */
 function toSentenceCase(title: string): string {
   const lowered = title.charAt(0).toUpperCase() + title.slice(1).toLowerCase()
@@ -234,6 +249,7 @@ export function cleanTitle(raw: unknown): string | null {
   if (title.split(' ').length > TITLE_MAX_WORDS) return null
   if (/^(?:untitled|photo|image|picture)$/i.test(title)) return null
   if (CLICHE_WORDS.test(title)) return null
+  if (NUMBERED_TITLE.test(title)) return null
   if (EXAMPLE_TITLES.includes(title.toLowerCase())) return null
   return toSentenceCase(title)
 }
@@ -274,35 +290,6 @@ export function parseTitleReply(raw: string): string | null {
   const titleMatch = raw.match(/"title"\s*:\s*"([^"]+)"/i)
   if (titleMatch) return cleanTitle(titleMatch[1])
   return cleanTitle(raw.split('\n')[0])
-}
-
-function toRoman(value: number): string {
-  const numerals: Array<[number, string]> = [
-    [10, 'X'],
-    [9, 'IX'],
-    [5, 'V'],
-    [4, 'IV'],
-    [1, 'I'],
-  ]
-  let rest = value
-  let out = ''
-  for (const [size, symbol] of numerals) {
-    while (rest >= size) {
-      out += symbol
-      rest -= size
-    }
-  }
-  return out
-}
-
-/** Make a title unique across the site: a repeat becomes "Quiet Harbor II", "Quiet Harbor III", ... */
-export function uniqueTitle(title: string, used: Set<string>): string {
-  if (!used.has(lower(title))) return title
-  for (let n = 2; n < 100; n++) {
-    const candidate = `${title} ${toRoman(n)}`
-    if (!used.has(lower(candidate))) return candidate
-  }
-  return `${title} ${used.size + 1}`
 }
 
 /** The title set in Lightroom (XMP Title / IPTC Title), if any. It always wins over an AI title. */
@@ -527,6 +514,16 @@ export default function aiTaggingPlugin(options: AiTaggingPluginOptions = {}): B
           }
           cache.titleVersion = TITLE_PROMPT_VERSION
 
+          // Replace only the saved titles that are numbered; all others are kept.
+          let unwanted = 0
+          for (const entry of Object.values(cache.entries)) {
+            if (entry.title && NUMBERED_TITLE.test(entry.title)) {
+              delete entry.title
+              unwanted++
+            }
+          }
+          if (unwanted > 0) log.info(`Replacing ${unwanted} numbered AI titles`)
+
           // Titles survive a forced re-tag: an accepted title should not change because tags are redone.
           const previousTitles = new Map<string, string>()
           for (const [key, entry] of Object.entries(cache.entries)) {
@@ -698,17 +695,39 @@ export default function aiTaggingPlugin(options: AiTaggingPluginOptions = {}): B
               }
               aiTags = withColor
             }
-            if (needTitle && !aiTitle) {
-              log.warn(`No usable title returned for ${item.s3Key}, will try again next build: ${reply.slice(0, 120)}`)
+            // Every title must be new. If this one is taken or unusable, ask again instead of numbering it.
+            if (needTitle) {
+              const rejected: string[] = []
+              for (let attempt = 0; attempt < TITLE_RETRIES && !stop; attempt++) {
+                if (aiTitle && !usedTitles.has(lower(aiTitle))) break
+                if (aiTitle) rejected.push(aiTitle)
+                aiTitle = null
+
+                const retry = await callModel(credentials, {
+                  ...buildBody(imageMode),
+                  prompt: buildRetryTitlePrompt(rejected),
+                  max_tokens: 40,
+                  temperature: 0.9,
+                })
+                if (!retry.ok) {
+                  if (isQuotaError(retry)) {
+                    log.warn('Workers AI daily free allocation reached; remaining photos will be titled on a later build')
+                    stop = true
+                  }
+                  break
+                }
+                aiTitle = parseTitleReply(retry.text ?? '')
+              }
+              // Checked again here because another photo may have taken it in the meantime.
+              if (aiTitle && usedTitles.has(lower(aiTitle))) aiTitle = null
+              if (aiTitle) usedTitles.add(lower(aiTitle))
+              else log.warn(`No new title for ${item.s3Key}, will try again next build`)
             }
             if (!needTags && !aiTitle) return
 
             const existing = cache.entries[item.s3Key]
             let finalTitle = existing?.title ?? previousTitles.get(item.s3Key)
-            if (aiTitle) {
-              finalTitle = uniqueTitle(aiTitle, usedTitles)
-              usedTitles.add(lower(finalTitle))
-            }
+            if (aiTitle) finalTitle = aiTitle
 
             cache.entries[item.s3Key] = {
               digest: needTags ? item.digest || item.id : existing?.digest || item.digest || item.id,
