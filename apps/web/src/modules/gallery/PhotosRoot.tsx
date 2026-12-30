@@ -8,12 +8,7 @@ import { useContextPhotos } from '~/hooks/usePhotoViewer'
 import { useVisiblePhotosDateRange } from '~/hooks/useVisiblePhotosDateRange'
 import { trackEvent } from '~/lib/analytics'
 import { COLLECTIONS_ENABLED } from '~/lib/collections'
-import {
-  GALLERY_BATCH_SIZE,
-  GALLERY_ROOMY_LAYOUT,
-  GALLERY_SHOW_MORE,
-  GALLERY_TIMELINE,
-} from '~/lib/gallery-layout'
+import { GALLERY_BATCH_SIZE, GALLERY_ROOMY_LAYOUT, GALLERY_SHOW_MORE, GALLERY_TIMELINE } from '~/lib/gallery-layout'
 import { isPrivateShare } from '~/lib/private-share'
 import { getScrollEventTarget, getScrollTop } from '~/lib/scroll-target'
 
@@ -72,6 +67,11 @@ export const PhotosRoot = () => {
   )
   const hiddenPhotos = useMemo(() => allPhotos.slice(photos.length), [allPhotos, photos.length])
 
+  const showMore = useCallback(() => {
+    trackEvent('show_more', { photos_shown: Math.min(visibleCount + GALLERY_BATCH_SIZE, allPhotos.length) })
+    setVisibleCount(count => count + GALLERY_BATCH_SIZE)
+  }, [visibleCount, allPhotos.length])
+
   const { dateRange, handleRender: handleDateRender } = useVisiblePhotosDateRange(photos)
   const handleRender = useCallback(
     (startIndex: number, stopIndex: number, items: any[]) => {
@@ -92,7 +92,9 @@ export const PhotosRoot = () => {
       window.clearTimeout(jumpLogTimer.current)
       jumpLogTimer.current = window.setTimeout(() => {
         const taken = allPhotos[photoIndex]?.dateTaken
-        trackEvent('timeline_jump', { target_month: typeof taken === 'string' && /^\d{4}-\d{2}/.test(taken) ? taken.slice(0, 7) : undefined })
+        trackEvent('timeline_jump', {
+          target_month: typeof taken === 'string' && /^\d{4}-\d{2}/.test(taken) ? taken.slice(0, 7) : undefined,
+        })
       }, 800)
     },
     [allPhotos],
@@ -172,17 +174,17 @@ export const PhotosRoot = () => {
         {viewMode === 'list' ? (
           <ListView photos={photos} />
         ) : (
-          <MasonryView photos={photos} onRender={handleRender} scrollToIndex={jumpTarget} />
+          <MasonryView
+            photos={allPhotos}
+            shownCount={photos.length}
+            onPreviewClick={showMore}
+            onRender={handleRender}
+            scrollToIndex={jumpTarget}
+          />
         )}
 
         {paginate && hiddenPhotos.length > 0 && (
-          <ShowMore
-            hidden={hiddenPhotos}
-            onShowMore={() => {
-              trackEvent('show_more', { photos_shown: Math.min(visibleCount + GALLERY_BATCH_SIZE, allPhotos.length) })
-              setVisibleCount(count => count + GALLERY_BATCH_SIZE)
-            }}
-          />
+          <ShowMore hidden={hiddenPhotos} onShowMore={showMore} overlap={viewMode !== 'list'} />
         )}
 
         {showCollections && <CollectionTiles />}
