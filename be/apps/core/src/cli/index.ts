@@ -8,6 +8,11 @@ import type { ResetCliOptions } from './reset-superadmin'
 import { handleResetSuperAdminPassword, parseResetCliArgs } from './reset-superadmin'
 import type { SeedDevCliOptions } from './seed-dev'
 import { handleSeedDevCli, parseSeedDevCliArgs } from './seed-dev'
+import { handleStorageMigrateManagedCli } from './storage-migrate-managed'
+import type { StorageMigrateManagedCliOptions } from './storage-migrate-managed.helper'
+import { parseStorageMigrateManagedCliArgs } from './storage-migrate-managed.helper'
+import type { SystemSettingsEncryptCliOptions } from './system-settings-encrypt'
+import { handleSystemSettingsEncryptCli, parseSystemSettingsEncryptCliArgs } from './system-settings-encrypt'
 
 type CliCommand<TOptions> = {
   name: string
@@ -31,6 +36,22 @@ const cliCommands: Array<CliCommand<unknown>> = [
     execute: options => handleManifestMigrationCli(options as ManifestMigrationCliOptions),
     onError: (error) => {
       console.error('Manifest migration failed', error)
+    },
+  },
+  {
+    name: 'storage:migrate-managed',
+    parse: parseStorageMigrateManagedCliArgs,
+    execute: options => handleStorageMigrateManagedCli(options as StorageMigrateManagedCliOptions),
+    onError: (error) => {
+      console.error('Storage migration to managed storage failed', error)
+    },
+  },
+  {
+    name: 'system-settings:encrypt',
+    parse: parseSystemSettingsEncryptCliArgs,
+    execute: options => handleSystemSettingsEncryptCli(options as SystemSettingsEncryptCliOptions),
+    onError: (error) => {
+      console.error('Encrypting system settings failed', error)
     },
   },
   {
