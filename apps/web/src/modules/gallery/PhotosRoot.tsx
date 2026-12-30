@@ -8,14 +8,14 @@ import { useContextPhotos } from '~/hooks/usePhotoViewer'
 import { useVisiblePhotosDateRange } from '~/hooks/useVisiblePhotosDateRange'
 import { trackEvent } from '~/lib/analytics'
 import { COLLECTIONS_ENABLED } from '~/lib/collections'
-import { isPrivateShare } from '~/lib/private-share'
-import { getScrollEventTarget, getScrollTop } from '~/lib/scroll-target'
 import {
   GALLERY_BATCH_SIZE,
   GALLERY_ROOMY_LAYOUT,
   GALLERY_SHOW_MORE,
   GALLERY_TIMELINE,
 } from '~/lib/gallery-layout'
+import { isPrivateShare } from '~/lib/private-share'
+import { getScrollEventTarget, getScrollTop } from '~/lib/scroll-target'
 
 import type { PanelType } from './ActionPanel'
 import { ActionPanel } from './ActionPanel'
@@ -28,6 +28,7 @@ import { GalleryFooter } from './GalleryFooter'
 import { ListView } from './ListView'
 import { MasonryView } from './MasonryView'
 import { PageHeader } from './PageHeader'
+import { ShowMore } from './ShowMore'
 import { TimelineRail } from './TimelineRail'
 
 const CanvasView = lazy(() => import('./canvas/CanvasView').then(module => ({ default: module.CanvasView })))
@@ -43,12 +44,14 @@ export const PhotosRoot = () => {
   useFilterAnalytics()
   const lastViewMode = useRef(viewMode)
   useEffect(() => {
-    if (lastViewMode.current === viewMode) return
+    if (lastViewMode.current === viewMode) {
+      return
+    }
     lastViewMode.current = viewMode
     trackEvent('view_mode_change', { view_mode: viewMode })
   }, [viewMode])
 
-  // "Show more": only the first batch is shown until the visitor asks for more.
+  // "More to explore": only the first batch is shown until the visitor asks for more.
   const [visibleCount, setVisibleCount] = useState(GALLERY_BATCH_SIZE)
   const [firstVisibleIndex, setFirstVisibleIndex] = useState(0)
   const [jumpTarget, setJumpTarget] = useState<number | undefined>()
@@ -60,14 +63,14 @@ export const PhotosRoot = () => {
     setFirstVisibleIndex(0)
   }, [photosKey])
 
-  // Private share pages show every photo at once, with no "Show more" button.
+  // Private share pages show every photo at once, with no "More to explore" button.
   const paginate = GALLERY_SHOW_MORE && !isPrivateShare()
 
   const photos = useMemo(
     () => (paginate ? allPhotos.slice(0, visibleCount) : allPhotos),
     [allPhotos, visibleCount, paginate],
   )
-  const remaining = allPhotos.length - photos.length
+  const hiddenPhotos = useMemo(() => allPhotos.slice(photos.length), [allPhotos, photos.length])
 
   const { dateRange, handleRender: handleDateRender } = useVisiblePhotosDateRange(photos)
   const handleRender = useCallback(
@@ -82,7 +85,7 @@ export const PhotosRoot = () => {
   const handleJump = useCallback(
     (photoIndex: number) => {
       // Make sure the target month is loaded, then scroll to it.
-      setVisibleCount((count) => Math.max(count, photoIndex + GALLERY_BATCH_SIZE))
+      setVisibleCount(count => Math.max(count, photoIndex + GALLERY_BATCH_SIZE))
       setJumpTarget(photoIndex)
 
       // Google Analytics: log where the visitor ended up, once they stop dragging along the timeline.
@@ -97,8 +100,10 @@ export const PhotosRoot = () => {
 
   // Clear the jump target afterwards so the same month can be jumped to again.
   useEffect(() => {
-    if (jumpTarget === undefined) return
-    const timer = window.setTimeout(() => setJumpTarget(undefined), 400)
+    if (jumpTarget === undefined) {
+      return
+    }
+    const timer = window.setTimeout(setJumpTarget, 400, undefined)
     return () => window.clearTimeout(timer)
   }, [jumpTarget])
   const scrollElement = useScrollViewElement()
@@ -170,22 +175,14 @@ export const PhotosRoot = () => {
           <MasonryView photos={photos} onRender={handleRender} scrollToIndex={jumpTarget} />
         )}
 
-        {paginate && remaining > 0 && (
-          <div className="mt-12 flex justify-center">
-            <button
-              type="button"
-              onClick={() => {
-                trackEvent('show_more', { photos_shown: Math.min(visibleCount + GALLERY_BATCH_SIZE, allPhotos.length) })
-                setVisibleCount((count) => count + GALLERY_BATCH_SIZE)
-              }}
-              className="text-text-secondary border-white/20 hover:border-white/60 rounded-full border px-6 py-2 text-sm font-medium transition-colors duration-200 hover:text-white"
-            >
-              Show more
-              <span className="ml-2 text-xs font-normal tabular-nums opacity-60">
-                {remaining} left
-              </span>
-            </button>
-          </div>
+        {paginate && hiddenPhotos.length > 0 && (
+          <ShowMore
+            hidden={hiddenPhotos}
+            onShowMore={() => {
+              trackEvent('show_more', { photos_shown: Math.min(visibleCount + GALLERY_BATCH_SIZE, allPhotos.length) })
+              setVisibleCount(count => count + GALLERY_BATCH_SIZE)
+            }}
+          />
         )}
 
         {showCollections && <CollectionTiles />}
