@@ -1,4 +1,3 @@
-import type { BuilderConfig, StorageConfig } from '@afilmory/builder'
 import { TenantRoles } from '@core/guards/roles.decorator'
 import { createProgressSseResponse } from '@core/modules/shared/http/sse'
 import { describeStreamError } from '@core/modules/shared/http/sse-error'
@@ -14,6 +13,7 @@ import type {
   DataSyncConflict,
   DataSyncProgressEmitter,
   DataSyncProgressEvent,
+  DataSyncRunRecord,
   DataSyncStatus,
 } from './data-sync.types'
 
@@ -35,14 +35,7 @@ export class DataSyncController {
 
         try {
           await runWithBuilderLogRelay(progressHandler, () =>
-            this.dataSyncService.runSync(
-              {
-                builderConfig: payload.builderConfig as BuilderConfig | undefined,
-                storageConfig: payload.storageConfig as StorageConfig | undefined,
-                dryRun: payload.dryRun ?? false,
-              },
-              progressHandler,
-            ))
+            this.dataSyncService.runSync({ dryRun: payload.dryRun ?? false }, progressHandler))
         }
         catch (error) {
           this.logger.error('Failed to run data sync', error)
@@ -57,6 +50,11 @@ export class DataSyncController {
     return await this.dataSyncService.getStatus()
   }
 
+  @Get('runs')
+  async listRuns(): Promise<DataSyncRunRecord[]> {
+    return await this.dataSyncService.listRuns()
+  }
+
   @Get('conflicts')
   async listConflicts(): Promise<DataSyncConflict[]> {
     return await this.dataSyncService.listConflicts()
@@ -67,8 +65,6 @@ export class DataSyncController {
     const payload = body as unknown as ResolveConflictInput
     return await this.dataSyncService.resolveConflict(id, {
       strategy: payload.strategy,
-      builderConfig: payload.builderConfig as BuilderConfig | undefined,
-      storageConfig: payload.storageConfig as StorageConfig | undefined,
       dryRun: payload.dryRun ?? false,
     })
   }

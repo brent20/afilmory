@@ -1,3 +1,5 @@
+import type { Buffer } from 'node:buffer'
+
 import { StorageFactory } from '@afilmory/builder/storage/index.js'
 import type {
   ManagedStorageConfig,
@@ -31,14 +33,22 @@ export class ManagedStorageProvider implements StorageProvider {
 
     const scopedConfig = this.applyTenantPrefix(config.upstream, this.effectivePrefix)
 
-    this.needsManualPrefix =
-      scopedConfig.provider === 's3' || scopedConfig.provider === 'oss' || scopedConfig.provider === 'cos'
+    this.needsManualPrefix
+      = scopedConfig.provider === 's3' || scopedConfig.provider === 'oss' || scopedConfig.provider === 'cos'
     this.upstream = StorageFactory.createProvider(scopedConfig)
   }
 
   async getFile(key: string): Promise<Buffer | null> {
     const targetKey = this.prepareKeyForUpstream(key)
     return await this.upstream.getFile(targetKey)
+  }
+
+  async exists(key: string): Promise<boolean> {
+    const targetKey = this.prepareKeyForUpstream(key)
+    if (typeof this.upstream.exists === 'function') {
+      return await this.upstream.exists(targetKey)
+    }
+    return (await this.upstream.getFile(targetKey)) !== null
   }
 
   async listImages(): Promise<StorageObject[]> {
@@ -82,8 +92,8 @@ export class ManagedStorageProvider implements StorageProvider {
 
   async deleteFolder(prefix: string): Promise<void> {
     const normalizedPrefix = normalizePath(prefix)
-    const targetPrefix =
-      this.needsManualPrefix && !normalizedPrefix ? this.effectivePrefix : this.prepareKeyForUpstream(normalizedPrefix)
+    const targetPrefix
+      = this.needsManualPrefix && !normalizedPrefix ? this.effectivePrefix : this.prepareKeyForUpstream(normalizedPrefix)
     await this.upstream.deleteFolder(targetPrefix)
   }
 
@@ -91,6 +101,19 @@ export class ManagedStorageProvider implements StorageProvider {
     const targetKey = this.prepareKeyForUpstream(key)
     const uploaded = await this.upstream.uploadFile(targetKey, data, options)
     return this.normalizeResult(uploaded)
+  }
+
+  async copyFile(sourceKey: string, targetKey: string, options?: StorageUploadOptions): Promise<StorageObject> {
+    const source = this.prepareKeyForUpstream(sourceKey)
+    const target = this.prepareKeyForUpstream(targetKey)
+    if (typeof this.upstream.copyFile === 'function') {
+      return this.normalizeResult(await this.upstream.copyFile(source, target, options))
+    }
+    const data = await this.upstream.getFile(source)
+    if (!data) {
+      throw new Error(`copyFile failed: source ${sourceKey} does not exist`)
+    }
+    return this.normalizeResult(await this.upstream.uploadFile(target, data, options))
   }
 
   async moveFile(sourceKey: string, targetKey: string, options?: StorageUploadOptions): Promise<StorageObject> {
@@ -203,7 +226,7 @@ export class ManagedStorageProvider implements StorageProvider {
 }
 
 export function registerManagedStorageProvider(): void {
-  StorageFactory.registerProvider('managed', (config) => new ManagedStorageProvider(config as ManagedStorageConfig), {
+  StorageFactory.registerProvider('managed', config => new ManagedStorageProvider(config as ManagedStorageConfig), {
     category: 'remote',
   })
 }

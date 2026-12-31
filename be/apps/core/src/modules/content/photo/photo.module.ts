@@ -8,18 +8,28 @@ import { Module } from '@tsuki-hono/common'
 import { ManifestSyncModule } from '../manifest-sync/manifest-sync.module'
 import { PhotoController } from './assets/photo.controller'
 import { PhotoAssetService } from './assets/photo-asset.service'
+import { PhotoRetagService } from './assets/photo-retag.service'
 import { PhotoUploadParser } from './assets/photo-upload.parser'
 import { PhotoUploadLimitInterceptor } from './assets/photo-upload-limit.interceptor'
 import { PhotoBuilderService } from './builder/photo-builder.service'
+import { StorageDeletionModule } from './deletion/storage-deletion.module'
 import { PhotoStorageService } from './storage/photo-storage.service'
 
 @Module({
-  imports: [SystemSettingModule, BillingModule, ManagedStorageModule, PushNotificationModule, ManifestSyncModule],
+  imports: [
+    SystemSettingModule,
+    BillingModule,
+    ManagedStorageModule,
+    PushNotificationModule,
+    ManifestSyncModule,
+    StorageDeletionModule,
+  ],
   controllers: [PhotoController],
   providers: [
     PhotoBuilderService,
     PhotoStorageService,
     PhotoAssetService,
+    PhotoRetagService,
     PhotoUploadLimitInterceptor,
     PhotoUploadParser,
     BuilderConfigService,

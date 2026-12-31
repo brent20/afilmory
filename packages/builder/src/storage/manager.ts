@@ -1,5 +1,6 @@
 import type { Buffer } from 'node:buffer'
 
+import { logger } from '../logger/index.js'
 import { StorageFactory } from './factory.js'
 import type {
   StorageConfig,
@@ -113,8 +114,31 @@ export class StorageManager {
     return this.provider.detectLivePhotos(filtered)
   }
 
+  /**
+   * Whether an object exists, checked directly. Providers without a direct check fall back to
+   * downloading it, which can read an outage as "missing"; the remote providers all implement it.
+   */
+  async exists(key: string): Promise<boolean> {
+    if (typeof this.provider.exists === 'function') {
+      return await this.provider.exists(key)
+    }
+    return (await this.provider.getFile(key)) !== null
+  }
+
   async deleteFile(key: string): Promise<void> {
     await this.provider.deleteFile(key)
+  }
+
+  /** Copies an object, server-side where the provider can, by download and upload otherwise. */
+  async copyFile(sourceKey: string, targetKey: string, options?: StorageUploadOptions): Promise<StorageObject> {
+    if (typeof this.provider.copyFile === 'function') {
+      return await this.provider.copyFile(sourceKey, targetKey, options)
+    }
+    const data = await this.provider.getFile(sourceKey)
+    if (!data) {
+      throw new Error(`copyFile failed: source ${sourceKey} does not exist`)
+    }
+    return await this.provider.uploadFile(targetKey, data, options)
   }
 
   async deleteFolder(prefix: string): Promise<void> {
@@ -197,8 +221,12 @@ export class StorageManager {
       try {
         await this.provider.deleteFile(targetKey)
       }
-      catch {
-        // ignore rollback error, rethrow original failure
+      catch (rollbackError) {
+        // The source stays, and the copy cannot be removed: say so, or the duplicate is never found.
+        logger.main.error(
+          `moveFile: 源文件 ${sourceKey} 删除失败，且无法删除已写入的 ${targetKey}；存储中留有重复文件`,
+          rollbackError,
+        )
       }
       throw error
     }
