@@ -6,6 +6,7 @@ const defaultInjectConfig = {
   useApi: false,
   useNext: false,
   useCloud: false,
+  showBadge: false,
 }
 
 export const injectConfig = merge(defaultInjectConfig, __CONFIG__)
@@ -25,3 +26,6 @@ const getInjectedSiteConfig = (): Partial<SiteConfig> | undefined => {
 const runtimeSiteConfig = getInjectedSiteConfig() ?? {}
 
 export const siteConfig: SiteConfig = merge(defaultSiteConfig, runtimeSiteConfig)
+
+/** Photo titles are file names, which a gallery may choose not to show visitors. */
+export const showPhotoFileNames = !siteConfig.gallery?.hideFileNames

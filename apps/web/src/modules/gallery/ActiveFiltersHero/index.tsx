@@ -1,4 +1,5 @@
 import { Spring } from '@afilmory/utils'
+import type { TFunction } from 'i18next'
 import { useAtom, useSetAtom } from 'jotai'
 import type { LucideIcon } from 'lucide-react'
 import { Aperture, Calendar, Camera, GitBranch, Star, Tag } from 'lucide-react'
@@ -17,7 +18,7 @@ import { HeroActions } from './HeroActions'
 
 type DateRangeShape = { from: string | null, to: string | null }
 
-const formatDateRangeHeadline = (range: DateRangeShape, t: ReturnType<typeof useTranslation>['t']): string => {
+const formatDateRangeHeadline = (range: DateRangeShape, t: TFunction): string => {
   if (range.from && range.to) {
     return `${range.from} → ${range.to}`
   }

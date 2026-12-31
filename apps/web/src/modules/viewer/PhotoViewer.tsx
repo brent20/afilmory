@@ -42,6 +42,7 @@ import { MobilePhotoInspectorSheet } from './MobilePhotoInspectorSheet'
 import { getRenderablePhotoRegions } from './photo-region-bounds'
 import { PrivateDownloadButton } from './PrivateDownloadButton'
 import { ProgressiveImage } from './ProgressiveImage'
+import { usePhotoPrefetch } from './usePhotoPrefetch'
 
 interface PhotoViewerProps {
   photos: PhotoManifest[]
@@ -86,6 +87,17 @@ export const PhotoViewer = ({
   const [regionAccentColor, setRegionAccentColor] = useState(siteConfig.accentColor)
 
   const currentPhoto = photos[currentIndex]
+  const currentPhotoIdRef = useRef(currentPhoto?.id)
+  currentPhotoIdRef.current = currentPhoto?.id
+  // Which photo the loaded original belongs to; prefetching waits until it is the current one.
+  const [highResReadyPhotoId, setHighResReadyPhotoId] = useState<string | null>(null)
+
+  usePhotoPrefetch({
+    currentImageReady: currentPhoto !== undefined && highResReadyPhotoId === currentPhoto.id,
+    currentIndex,
+    isOpen,
+    photos,
+  })
   const [showAllRegions, setShowAllRegions] = useState(false)
   const [activeRegionId, setActiveRegionId] = useState<string | null>(null)
   const currentRegions = useMemo(
@@ -262,6 +274,7 @@ export const PhotoViewer = ({
       setIsImageZoomed(false)
       setIsDesktopInspectorVisible(!isMobile)
       setCurrentBlobSrc(null)
+      setHighResReadyPhotoId(null)
       if (!dragDismissExitFrame) {
         resetMobileInteractions()
       }
@@ -323,6 +336,7 @@ export const PhotoViewer = ({
   // 处理 blobSrc 变化
   const handleBlobSrcChange = useCallback((blobSrc: string | null) => {
     setCurrentBlobSrc(blobSrc)
+    setHighResReadyPhotoId(blobSrc ? (currentPhotoIdRef.current ?? null) : null)
   }, [])
 
   useEffect(() => {

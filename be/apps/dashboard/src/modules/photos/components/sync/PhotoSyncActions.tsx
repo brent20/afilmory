@@ -6,6 +6,7 @@ import { toast } from 'sonner'
 
 import { usePhotoSyncAutoRunValue, useSetPhotoSyncAutoRun } from '~/atoms/photo-sync'
 import { useMainPageLayout } from '~/components/layouts/MainPageLayout'
+import { useBlock } from '~/hooks/useBlock'
 import { getRequestErrorMessage } from '~/lib/errors'
 import { presentBillingUpgradeModal, resolveBillingUpgradeCategory } from '~/modules/billing/upgrade-prompts'
 
@@ -19,6 +20,9 @@ const photoSyncActionKeys = {
   toastSuccessDescription: 'photos.sync.actions.toast.success-description',
   toastErrorTitle: 'photos.sync.actions.toast.error-title',
   toastErrorDescription: 'photos.sync.actions.toast.error-description',
+  toastQuotaSkippedTitle: 'photos.sync.actions.toast.quota-skipped-title',
+  toastQuotaSkippedDescription: 'photos.sync.actions.toast.quota-skipped-description',
+  toastQuotaSkippedAction: 'plan.upgrade-modal.action.upgrade',
   buttonPreview: 'photos.sync.actions.button.preview',
   buttonApply: 'photos.sync.actions.button.apply',
 } as const satisfies Record<
@@ -27,6 +31,9 @@ const photoSyncActionKeys = {
   | 'toastSuccessDescription'
   | 'toastErrorTitle'
   | 'toastErrorDescription'
+  | 'toastQuotaSkippedTitle'
+  | 'toastQuotaSkippedDescription'
+  | 'toastQuotaSkippedAction'
   | 'buttonPreview'
   | 'buttonApply',
   I18nKeys
@@ -54,7 +61,8 @@ export function PhotoSyncActions() {
             onEvent: onProgress,
           },
         )
-      } finally {
+      }
+      finally {
         if (abortRef.current === controller) {
           abortRef.current = null
         }
@@ -78,6 +86,17 @@ export function PhotoSyncActions() {
           }),
         },
       )
+
+      const quotaSkippedCount = data.actions.filter(action => action.quotaReason).length
+      if (quotaSkippedCount > 0) {
+        toast.warning(t(photoSyncActionKeys.toastQuotaSkippedTitle, { count: quotaSkippedCount }), {
+          description: t(photoSyncActionKeys.toastQuotaSkippedDescription),
+          action: {
+            label: t(photoSyncActionKeys.toastQuotaSkippedAction),
+            onClick: () => presentBillingUpgradeModal('plan'),
+          },
+        })
+      }
     },
     onError: (error) => {
       const normalizedError = error instanceof Error ? error : new Error(t(photoSyncActionKeys.toastErrorDescription))
@@ -98,6 +117,14 @@ export function PhotoSyncActions() {
   })
 
   const { isPending, mutate } = mutation
+
+  // Leaving unmounts this component, which aborts the running sync.
+  useBlock({
+    when: isPending,
+    title: t('photos.sync.actions.leave.title'),
+    description: t('photos.sync.actions.leave.description'),
+    beforeUnloadMessage: t('photos.sync.actions.leave.before-unload'),
+  })
 
   useEffect(() => {
     return () => {

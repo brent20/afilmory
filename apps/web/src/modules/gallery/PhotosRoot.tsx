@@ -15,6 +15,7 @@ import { getScrollEventTarget, getScrollTop } from '~/lib/scroll-target'
 import type { PanelType } from './ActionPanel'
 import { ActionPanel } from './ActionPanel'
 import { ActiveFiltersHero } from './ActiveFiltersHero'
+import { AfilmoryBadge } from './AfilmoryBadge'
 import { useCanvasUrlSync } from './canvas/useCanvasUrlSync'
 import { useEffectiveViewMode } from './canvas/useEffectiveViewMode'
 import { CollectionsNav } from './CollectionsNav'
@@ -146,6 +147,7 @@ export const PhotosRoot = () => {
             <CanvasView />
           </Suspense>
         )}
+        <AfilmoryBadge />
       </>
     )
   }
@@ -195,6 +197,7 @@ export const PhotosRoot = () => {
       {GALLERY_TIMELINE && viewMode !== 'list' && (
         <TimelineRail photos={allPhotos} currentIndex={firstVisibleIndex} onJump={handleJump} />
       )}
+      <AfilmoryBadge />
 
       <ActionPanel
         open={!!activePanel}

@@ -135,6 +135,22 @@ export const DEFAULT_SETTING_DEFINITIONS = {
         })
       }),
   },
+  'site.gallery.hideFileNames': {
+    isSensitive: false,
+    schema: z
+      .string()
+      .trim()
+      .superRefine((value, ctx) => {
+        if (value === '' || value === 'true' || value === 'false') {
+          return
+        }
+
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Hide file names must be true or false',
+        })
+      }),
+  },
   'site.social.twitter': {
     isSensitive: false,
     schema: z.string().trim(),
@@ -203,7 +219,3 @@ export const SETTING_SCHEMAS = Object.fromEntries(
   keyof typeof DEFAULT_SETTING_DEFINITIONS,
   (typeof DEFAULT_SETTING_DEFINITIONS)[keyof typeof DEFAULT_SETTING_DEFINITIONS]['schema']
 >
-
-export const AES_ALGORITHM = 'aes-256-gcm'
-export const IV_LENGTH = 12
-export const AUTH_TAG_LENGTH = 16

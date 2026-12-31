@@ -1,6 +1,7 @@
 import type { ModalComponent } from '@afilmory/ui'
 import { Modal } from '@afilmory/ui'
 import { clsxm } from '@afilmory/utils'
+import type { TFunction } from 'i18next'
 import type { MouseEvent, ReactElement, ReactNode } from 'react'
 import { cloneElement, isValidElement, useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -218,7 +219,7 @@ const ShareSheet: ModalComponent<ShareSheetProps> = ({ photo, dismiss }) => {
 
 ShareSheet.contentClassName = 'max-w-3xl w-full z-1000000'
 
-function getSocialOptions(t: ReturnType<typeof useTranslation>['t']): SocialShareOption[] {
+function getSocialOptions(t: TFunction): SocialShareOption[] {
   return [
     {
       id: 'twitter',
