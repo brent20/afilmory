@@ -1,22 +1,45 @@
+import { photoLoader } from '@afilmory/data'
 import { RootPortal, RootPortalProvider } from '@afilmory/ui'
 import clsx from 'clsx'
 import { useAtomValue } from 'jotai'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RemoveScroll } from 'react-remove-scroll'
+import { useLocation, useNavigate, useParams } from 'react-router'
 
 import { isHydrationEnded } from '~/atoms/hydration'
 import { setViewer, viewerAtom } from '~/atoms/viewer'
 import { NotFound } from '~/components/common/NotFound'
+import { siteConfig } from '~/config'
 import { useContextPhotos, usePhotoViewer } from '~/hooks/usePhotoViewer'
 import { useTitle } from '~/hooks/useTitle'
+import { photoTextAccentOrNull } from '~/lib/accent-hue'
 import { deriveAccentFromSources } from '~/lib/color'
 import { PhotoViewer } from '~/modules/viewer'
+import { PhotoGone } from '~/modules/viewer/PhotoGone'
+import { resolveViewerTarget, stripFilterParams } from '~/modules/viewer/resolve-viewer-target'
+
+// The opening photo puts its accent on the document; a photo without one falls back to the site accent, not to that.
+const SITE_ACCENT = siteConfig.accentColor || '#86c9ae'
 
 export const Component = () => {
   const photoViewer = usePhotoViewer()
   const viewerState = useAtomValue(viewerAtom)
   const photos = useContextPhotos()
   const [disableEntryTransition] = useState(() => !isHydrationEnded())
+  const { photoId = '' } = useParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const visibleIds = useMemo(() => photos.map(photo => photo.id), [photos])
+  const allIds = useMemo(() => photoLoader.getPhotos().map(photo => photo.id), [])
+  const target = resolveViewerTarget(visibleIds, allIds, photoId)
+
+  // A shared link can point at a photo the URL filters hide: drop the filters and open it.
+  useEffect(() => {
+    if (target !== 'filtered-out') {
+      return
+    }
+    navigate(`/photos/${photoId}${stripFilterParams(location.search)}`, { replace: true })
+  }, [target, photoId, location.search, navigate])
 
   const [ref, setRef] = useState<HTMLElement | null>(null)
   const rootPortalValue = useMemo(
@@ -116,7 +139,7 @@ export const Component = () => {
             $css.remove()
           }, 100)
 
-          setAccentColor(color ?? null)
+          setAccentColor(photoTextAccentOrNull(color))
         }
       }
       catch {
@@ -131,6 +154,14 @@ export const Component = () => {
     }
   }, [photoViewer.currentIndex, photos])
 
+  if (target === 'missing') {
+    return <PhotoGone />
+  }
+
+  if (target === 'filtered-out') {
+    return null
+  }
+
   if (!photos[photoViewer.currentIndex]) {
     return <NotFound />
   }
@@ -143,7 +174,7 @@ export const Component = () => {
         <RemoveScroll
           style={
             {
-              ...(accentColor ? { '--color-accent': accentColor } : {}),
+              '--color-accent': accentColor ?? SITE_ACCENT,
             } as React.CSSProperties
           }
           ref={setRef}

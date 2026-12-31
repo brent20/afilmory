@@ -1,37 +1,45 @@
+import { Button } from '@afilmory/ui'
+import { FolderInput } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useShallow } from 'zustand/shallow'
 
 import { MainPageLayout } from '~/components/layouts/MainPageLayout'
-import { PageTabs } from '~/components/navigation/PageTabs'
 
-import { PhotoPageActions } from './PhotoPageActions'
-import type { PhotoPageTab } from './PhotoPageTabs'
-import { TAB_ROUTE_MAP } from './PhotoPageTabs'
+import { usePhotoLibraryStore } from './library/photo-library'
+import { PhotoUploadButton } from './library/PhotoUploadButton'
 
 type PhotoPageScaffoldProps = {
-  activeTab: PhotoPageTab
+  onOpenImport: () => void
   children: ReactNode
 }
 
-export function PhotoPageScaffold({ activeTab, children }: PhotoPageScaffoldProps) {
-  const { t } = useTranslation()
+/** Photos header: "N photos on your gallery · M need attention", Import from storage (secondary), Upload photos (primary). */
+export function PhotoPageScaffold({ onOpenImport, children }: PhotoPageScaffoldProps) {
+  const { t, i18n } = useTranslation()
+  const { assets, availableTags } = usePhotoLibraryStore(
+    useShallow(state => ({ assets: state.assets, availableTags: state.availableTags })),
+  )
+  const total = assets?.length ?? 0
+  const attention = assets?.filter(asset => asset.syncStatus === 'conflict').length ?? 0
+  const format = (value: number) => value.toLocaleString(i18n.language)
+  const description = assets
+    ? attention > 0
+      ? t('photos.page.summary-attention', { total: format(total), count: format(attention) })
+      : t('photos.page.summary', { total: format(total) })
+    : null
+
   return (
-    <MainPageLayout title={t('photos.page.title')} description={t('photos.page.description')}>
-      <PhotoPageActions activeTab={activeTab} />
+    <MainPageLayout title={t('nav.photos')} description={description}>
+      <MainPageLayout.Actions>
+        <Button type="button" variant="secondary" size="sm" onClick={onOpenImport}>
+          <FolderInput className="size-3.5" />
+          {t('photos.import.open')}
+        </Button>
+        <PhotoUploadButton availableTags={availableTags} />
+      </MainPageLayout.Actions>
 
-      <div className="space-y-4 sm:space-y-6">
-        <PageTabs
-          activeId={activeTab}
-          items={[
-            { id: 'library', labelKey: 'photos.tabs.library', to: TAB_ROUTE_MAP.library, end: true },
-            { id: 'sync', labelKey: 'photos.tabs.sync', to: TAB_ROUTE_MAP.sync, end: true },
-            { id: 'storage', labelKey: 'photos.tabs.storage', to: TAB_ROUTE_MAP.storage, end: true },
-            { id: 'usage', labelKey: 'photos.tabs.usage', to: TAB_ROUTE_MAP.usage, end: true },
-          ]}
-        />
-
-        {children}
-      </div>
+      {children}
     </MainPageLayout>
   )
 }

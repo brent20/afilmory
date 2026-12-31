@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useSearchParams } from 'react-router'
 
+import { ApertureArt } from '~/components/common/ApertureArt'
 import { GenericMap, MapBackButton, MapInfoPanel, MapLoadingState } from '~/components/ui/map'
 import {
   calculateMapBounds,
@@ -13,16 +14,24 @@ import {
 } from '~/lib/map-utils'
 import { MapProvider } from '~/modules/map/MapProvider'
 import type { MapBounds, PhotoMarker } from '~/types/map'
+import type { PhotoManifest } from '~/types/photo'
 
-export const MapSection = () => {
+interface MapSectionProps {
+  /** Photos to place on the map; defaults to the whole gallery */
+  photos?: PhotoManifest[]
+  /** Shown inside the home gallery as its ∞ scale: no back button of its own */
+  embedded?: boolean
+}
+
+export const MapSection = (props: MapSectionProps) => {
   return (
     <MapProvider>
-      <MapSectionContent />
+      <MapSectionContent {...props} />
     </MapProvider>
   )
 }
 
-const MapSectionContent = () => {
+const MapSectionContent = ({ photos: photosProp, embedded = false }: MapSectionProps) => {
   const { t } = useTranslation()
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -45,7 +54,8 @@ const MapSectionContent = () => {
       if (currentPhotoId === marker.id) {
         // If already selected, deselect by removing the photoId parameter
         newSearchParams.delete('photoId')
-      } else {
+      }
+      else {
         // Select the new marker
         newSearchParams.set('photoId', marker.id)
       }
@@ -58,7 +68,9 @@ const MapSectionContent = () => {
     [searchParams, setSearchParams],
   )
   const bounds = useMemo<MapBounds | null>(() => {
-    if (markers.length === 0) return null
+    if (markers.length === 0) {
+      return null
+    }
     return calculateMapBounds(markers)
   }, [markers])
 
@@ -69,22 +81,23 @@ const MapSectionContent = () => {
       setError(null)
 
       try {
-        const photos = photoLoader.getPhotos()
+        const photos = photosProp ?? photoLoader.getPhotos()
         const photoMarkers = convertPhotosToMarkersFromEXIF(photos)
 
         setMarkers(photoMarkers)
-        console.info(`Found ${photoMarkers.length} photos with GPS coordinates`)
-      } catch (err) {
+      }
+      catch (err) {
         const error = err instanceof Error ? err : new Error('Failed to load photo markers')
         setError(error)
         console.error('Failed to load photo markers:', error)
-      } finally {
+      }
+      finally {
         setIsLoading(false)
       }
     }
 
     loadPhotoMarkersData()
-  }, [setMarkers])
+  }, [setMarkers, photosProp])
 
   // Parse URL parameters - only use photoId
   const { latitude, longitude, zoom, photoId } = useMemo(() => {
@@ -148,10 +161,18 @@ const MapSectionContent = () => {
   return (
     <div className="absolute h-full w-full">
       {/* Back button */}
-      <MapBackButton />
+      {!embedded && <MapBackButton />}
 
       {/* Map info panel */}
-      <MapInfoPanel markersCount={markers.length} bounds={bounds} />
+      {!embedded && <MapInfoPanel markersCount={markers.length} bounds={bounds} />}
+      {embedded && markers.length === 0 && (
+        <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center">
+          <div className="bg-material-thick flex flex-col items-center gap-3 rounded-2xl border border-white/10 px-10 py-8 text-center backdrop-blur-2xl">
+            <ApertureArt variant="empty" size="md" />
+            <p className="text-text-secondary text-sm">{t('gallery.map.empty')}</p>
+          </div>
+        </div>
+      )}
 
       {/* Generic Map component */}
       <m.div

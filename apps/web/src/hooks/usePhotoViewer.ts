@@ -8,16 +8,19 @@ import { gallerySettingAtom } from '~/atoms/app'
 import { setViewer, viewerAtom } from '~/atoms/viewer'
 import { jotaiStore } from '~/lib/jotai'
 import { trackView } from '~/lib/tracker'
-import { getPhotoDateMs, getRangeEndMs, getRangeStartMs } from '~/modules/gallery/dateRangeUtils'
+import { sortPhotosByCaptureTime } from '~/modules/gallery/capture-time'
+import type { GalleryFilters } from '~/modules/gallery/filters/facets'
+import { photoMatches } from '~/modules/gallery/filters/facets'
 import { PhotosContext } from '~/providers/photos-provider'
+import type { PhotoManifest } from '~/types/photo'
 
 const data = photoLoader.getPhotos()
 
 // 抽取照片筛选和排序逻辑为独立函数
-// Note: filter uses parsed-instant comparison via getPhotoDateMs, while sort
-// below uses a lexical string compare. For well-formed ISO/EXIF datetimes the
-// two orderings agree; they may diverge for EXIF strings carrying explicit
-// timezone offsets — filter intentionally honors viewer-local calendar day.
+// Sort uses each photo's own wall-clock capture time (exif.DateTimeOriginal, offset ignored), the
+// same date sections and captions show; photos without one go last. The date-range filter still
+// compares the parsed instant (getPhotoDateMs) against viewer-local calendar days, so near midnight
+// a photo can sit in a section whose day differs from the range that matched it.
 const filterAndSortPhotos = (
   selectedTags: string[],
   selectedCameras: string[],
@@ -27,93 +30,17 @@ const filterAndSortPhotos = (
   sortOrder: 'asc' | 'desc',
   tagFilterMode: 'union' | 'intersection' = 'union',
 ) => {
-  // 根据 tags、cameras、lenses 和 ratings 筛选
-  let filteredPhotos = data
-
-  // Tags 筛选：根据模式进行并集或交集筛选
-  if (selectedTags.length > 0) {
-    filteredPhotos = filteredPhotos.filter((photo) => {
-      if (tagFilterMode === 'intersection') {
-        // 交集模式：照片必须包含所有选中的标签
-        return selectedTags.every(tag => photo.tags.includes(tag))
-      }
-      else {
-        // 并集模式：照片必须包含至少一个选中的标签
-        return selectedTags.some(tag => photo.tags.includes(tag))
-      }
-    })
+  const filters: GalleryFilters = {
+    tags: selectedTags,
+    tagMode: tagFilterMode,
+    cameras: selectedCameras,
+    lenses: selectedLenses,
+    minRating: selectedRatings,
+    dateRange: selectedDateRange,
   }
+  const filteredPhotos = data.filter(photo => photoMatches(photo, filters))
 
-  // Cameras 筛选：照片的相机必须匹配选中的相机之一
-  if (selectedCameras.length > 0) {
-    filteredPhotos = filteredPhotos.filter((photo) => {
-      if (!photo.exif?.Make || !photo.exif?.Model) {
-        return false
-      }
-      const cameraDisplayName = `${photo.exif.Make.trim()} ${photo.exif.Model.trim()}`
-      return selectedCameras.includes(cameraDisplayName)
-    })
-  }
-
-  // Lenses 筛选：照片的镜头必须匹配选中的镜头之一
-  if (selectedLenses.length > 0) {
-    filteredPhotos = filteredPhotos.filter((photo) => {
-      if (!photo.exif?.LensModel) {
-        return false
-      }
-      const lensModel = photo.exif.LensModel.trim()
-      const lensMake = photo.exif.LensMake?.trim()
-      const lensDisplayName = lensMake ? `${lensMake} ${lensModel}` : lensModel
-      return selectedLenses.includes(lensDisplayName)
-    })
-  }
-
-  // Ratings 筛选：照片的评分必须大于等于选中的最小阈值
-  if (selectedRatings !== null) {
-    filteredPhotos = filteredPhotos.filter((photo) => {
-      if (!photo.exif?.Rating) {
-        return false
-      }
-      return photo.exif.Rating >= selectedRatings
-    })
-  }
-
-  // Date range 筛选：照片拍摄日须落入选定区间（viewer-local 日历日）
-  if (selectedDateRange && (selectedDateRange.from || selectedDateRange.to)) {
-    const minMs = selectedDateRange.from ? getRangeStartMs(selectedDateRange.from) : -Infinity
-    const maxMs = selectedDateRange.to ? getRangeEndMs(selectedDateRange.to) : Infinity
-    filteredPhotos = filteredPhotos.filter((photo) => {
-      const ts = getPhotoDateMs(photo)
-      if (ts === null) {
-        return false
-      }
-      return ts >= minMs && ts <= maxMs
-    })
-  }
-
-  // 然后排序
-  const sortedPhotos = filteredPhotos.toSorted((a, b) => {
-    let aDateStr = ''
-    let bDateStr = ''
-
-    if (a.exif && a.exif.DateTimeOriginal) {
-      aDateStr = a.exif.DateTimeOriginal as unknown as string
-    }
-    else {
-      aDateStr = a.lastModified
-    }
-
-    if (b.exif && b.exif.DateTimeOriginal) {
-      bDateStr = b.exif.DateTimeOriginal as unknown as string
-    }
-    else {
-      bDateStr = b.lastModified
-    }
-
-    return sortOrder === 'asc' ? aDateStr.localeCompare(bDateStr) : bDateStr.localeCompare(aDateStr)
-  })
-
-  return sortedPhotos
+  return sortPhotosByCaptureTime(filteredPhotos, sortOrder)
 }
 
 // 提供一个 getter 函数供非 UI 组件使用
@@ -131,7 +58,7 @@ export const getFilteredPhotos = () => {
   )
 }
 
-export const usePhotos = () => {
+const useFilteredPhotos = (enabled: boolean) => {
   const {
     sortOrder,
     selectedTags,
@@ -143,6 +70,9 @@ export const usePhotos = () => {
   } = useAtomValue(gallerySettingAtom)
 
   const masonryItems = useMemo(() => {
+    if (!enabled) {
+      return null
+    }
     return filterAndSortPhotos(
       selectedTags,
       selectedCameras,
@@ -152,10 +82,21 @@ export const usePhotos = () => {
       sortOrder,
       tagFilterMode,
     )
-  }, [sortOrder, selectedTags, selectedCameras, selectedLenses, selectedRatings, selectedDateRange, tagFilterMode])
+  }, [
+    enabled,
+    sortOrder,
+    selectedTags,
+    selectedCameras,
+    selectedLenses,
+    selectedRatings,
+    selectedDateRange,
+    tagFilterMode,
+  ])
 
   return masonryItems
 }
+
+export const usePhotos = () => useFilteredPhotos(true)!
 
 export const useContextPhotos = () => {
   const photos = use(PhotosContext)
@@ -166,7 +107,11 @@ export const useContextPhotos = () => {
 }
 
 export const usePhotoViewer = () => {
-  const photos = usePhotos()
+  // Read the list the provider already filtered and sorted; only filter here when there is no provider,
+  // so the many gallery items calling this hook never re-filter the manifest each.
+  const contextPhotos = use(PhotosContext) as PhotoManifest[] | null
+  const fallbackPhotos = useFilteredPhotos(!contextPhotos)
+  const photos = (contextPhotos ?? fallbackPhotos)!
   const navigate = useNavigate()
   const location = useLocation()
   const { photoId: urlPhotoId } = useParams()

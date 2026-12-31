@@ -7,31 +7,25 @@ import { isNil } from 'es-toolkit/compat'
 import { useAtomValue } from 'jotai'
 import { m } from 'motion/react'
 import type { FC } from 'react'
-import { Fragment, useCallback, useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { useNavigate } from 'react-router'
 
 import { isExiftoolLoadedAtom } from '~/atoms/app'
 import { showPhotoFileNames } from '~/config'
 import { useMobile } from '~/hooks/useMobile'
-import {
-  CarbonIsoOutline,
-  MaterialSymbolsExposure,
-  MaterialSymbolsShutterSpeed,
-  StreamlineImageAccessoriesLensesPhotosCameraShutterPicturePhotographyPicturesPhotoLens,
-  TablerAperture,
-} from '~/icons'
 import { convertExifGPSToDecimal } from '~/lib/map-utils'
 import { getRenderablePhotoRegions } from '~/modules/viewer/photo-region-bounds'
 
-import { Row } from './ExifRow'
-import { ExifRowGroup, ExifSection } from './ExifSection'
+import { CaptureParams } from './CaptureParams'
+import { ExifSection } from './ExifSection'
 import { formatExifData } from './formatExifData'
+import { displayCamera, displayLens } from './gear-names'
 import { HistogramChart } from './HistogramChart'
+import { InfoGrid } from './InfoGrid'
 import { MiniMap } from './MiniMap'
 import { PhotoRegionsSection } from './PhotoRegionsSection'
 import { RawExifViewer } from './RawExifViewer'
-
-const captureChipClassName = 'border-accent/20 bg-accent/10 flex h-6 items-center gap-2 rounded-md border px-2'
 
 interface ExifPanelBaseProps {
   currentPhoto: PhotoManifestItem
@@ -62,39 +56,19 @@ export const ExifPanel: FC<ExifPanelProps> = ({
       className={`${
         isMobile
           ? 'exif-panel-mobile fixed right-0 bottom-0 left-0 z-10 max-h-[60vh] w-full rounded-t-2xl backdrop-blur-2xl'
-          : 'relative w-80 shrink-0 backdrop-blur-2xl'
-      } border-accent/20 flex flex-col text-white`}
-      initial={{
-        opacity: 0,
-        ...(isMobile ? { y: 100 } : { x: 100 }),
-      }}
-      animate={{
-        opacity: visible ? 1 : 0,
-        ...(isMobile ? { y: visible ? 0 : 100 } : { x: visible ? 0 : 100 }),
-      }}
-      exit={{
-        opacity: 0,
-        ...(isMobile ? { y: 100 } : { x: 100 }),
-      }}
-      transition={Spring.presets.smooth}
-      style={{
-        pointerEvents: visible ? 'auto' : 'none',
-        backgroundImage:
-          'linear-gradient(to bottom right, rgba(var(--color-materialMedium)), rgba(var(--color-materialThick)), transparent)',
-        boxShadow:
-          '0 8px 32px color-mix(in srgb, var(--color-accent) 8%, transparent), 0 4px 16px color-mix(in srgb, var(--color-accent) 6%, transparent), 0 2px 8px rgba(0, 0, 0, 0.1)',
-      }}
+          : 'bg-material-thick relative h-full w-80 shrink-0 border-l border-white/10 backdrop-blur-2xl'
+      } flex flex-col text-white`}
+      initial={isMobile ? { opacity: 0, y: 100 } : false}
+      animate={isMobile ? { opacity: visible ? 1 : 0, y: visible ? 0 : 100 } : { opacity: visible ? 1 : 0 }}
+      exit={isMobile ? { opacity: 0, y: 100 } : { opacity: 0 }}
+      transition={isMobile ? Spring.presets.smooth : { duration: 0.2, ease: 'easeOut' }}
+      style={{ pointerEvents: visible ? 'auto' : 'none' }}
     >
-      {/* Inner glow layer */}
-      <div
-        className="pointer-events-none absolute inset-0"
-        style={{
-          background:
-            'linear-gradient(to bottom right, color-mix(in srgb, var(--color-accent) 5%, transparent), transparent, color-mix(in srgb, var(--color-accent) 5%, transparent))',
-        }}
-      />
-      <div className="relative z-10 mb-4 flex shrink-0 items-center justify-between p-4 pb-0">
-        <h3 className={`${isMobile ? 'text-base' : 'text-lg'} font-semibold`}>{t('exif.header.title')}</h3>
+      <div className="relative z-10 mb-4 flex shrink-0 items-center justify-between gap-2 p-4 pb-0">
+        <div className="flex min-w-0 items-baseline gap-2">
+          <h3 className="text-base font-semibold">{t('exif.header.title')}</h3>
+          <span className="text-text-secondary truncate text-xs">{currentPhoto.id}</span>
+        </div>
         {!isMobile && isExiftoolLoaded && <RawExifViewer currentPhoto={currentPhoto} />}
         {isMobile && onClose && (
           <button
@@ -156,89 +130,91 @@ export const ExifPanelContent: FC<ExifPanelContentProps> = ({
     return (((currentPhoto.height * currentPhoto.width) / 1_000_000) | 0).toString()
   }, [currentPhoto.height, currentPhoto.width])
 
+  const navigate = useNavigate()
   const handleTagClick = useCallback(
     (tag: string) => {
       if (onTagClick) {
         onTagClick(tag)
         return
       }
-      window.open(`/?tags=${tag}`, '_blank', 'noopener,noreferrer')
+      // Stay in this gallery: closing the viewer and filtering by the tag happen in one navigation.
+      navigate(`/?tags=${encodeURIComponent(tag)}`)
     },
-    [onTagClick],
+    [onTagClick, navigate],
   )
+
+  const exif = currentPhoto.exif
+  const tone = currentPhoto.toneAnalysis
+  const toneTypes: Record<string, string> = {
+    'low-key': t('exif.tone.low-key'),
+    'high-key': t('exif.tone.high-key'),
+    'normal': t('exif.tone.normal'),
+    'high-contrast': t('exif.tone.high-contrast'),
+  }
+  const f = formattedExifData
+  const fuji = f?.fujiRecipe
+  const moreCells = [
+    f?.exposureMode && { label: t('exif.exposure.mode.title'), value: f.exposureMode },
+    !isNil(f?.flash) && { label: t('exif.flash.title'), value: f?.flash },
+    !isNil(f?.lightSource) && { label: t('exif.light.source.type'), value: f?.lightSource },
+    !isNil(f?.sceneCaptureType) && { label: t('exif.scene.capture.type'), value: f?.sceneCaptureType },
+    !isNil(f?.flashMeteringMode) && { label: t('exif.flash.metering.mode'), value: f?.flashMeteringMode },
+    !isNil(f?.whiteBalanceBias) && { label: t('exif.white.balance.bias'), value: `${f?.whiteBalanceBias} Mired` },
+    !isNil(f?.wbShiftAB) && { label: t('exif.white.balance.shift.ab'), value: f?.wbShiftAB },
+    !isNil(f?.wbShiftGM) && { label: t('exif.white.balance.shift.gm'), value: f?.wbShiftGM },
+    f?.brightnessValue && { label: t('exif.brightness.value'), value: f.brightnessValue },
+    f?.shutterSpeedValue && { label: t('exif.shutter.speed.value'), value: f.shutterSpeedValue },
+    f?.apertureValue && { label: t('exif.aperture.value'), value: f.apertureValue },
+    f?.sensingMethod && { label: t('exif.sensing.method.type'), value: f.sensingMethod },
+    (f?.focalPlaneXResolution || f?.focalPlaneYResolution) && {
+      label: t('exif.focal.plane.resolution'),
+      value: `${f?.focalPlaneXResolution || t('exif.not.available')} × ${f?.focalPlaneYResolution || t('exif.not.available')}`,
+      wide: true,
+    },
+    f?.software && { label: t('exif.software'), value: f.software, wide: true },
+  ]
+  const hasMore = moreCells.some(Boolean)
 
   return (
     <ScrollArea mask rootClassName={rootClassName} viewportClassName={viewportClassName}>
       <div className={clsxm('flex flex-col', isMobile ? 'gap-3' : 'gap-4')}>
-        <ExifSection title={t('exif.basic.info')}>
-          <ExifRowGroup>
-            {showPhotoFileNames && <Row label={t('exif.filename')} value={currentPhoto.title} ellipsis={true} />}
-            <Row label={t('exif.format')} value={currentPhoto.format} />
-            <Row label={t('exif.dimensions')} value={`${currentPhoto.width} × ${currentPhoto.height}`} />
-            <Row label={t('exif.file.size')} value={`${(currentPhoto.size / 1024 / 1024).toFixed(1)}MB`} />
-            {megaPixels && <Row label={t('exif.pixels')} value={`${megaPixels} MP`} />}
-            {formattedExifData?.colorSpace && (
-              <Row label={t('exif.color.space')} value={formattedExifData.colorSpace} />
-            )}
-            {formattedExifData?.rating && formattedExifData.rating > 0 ? (
-              <Row label={t('exif.rating')} value={'★'.repeat(formattedExifData.rating)} />
-            ) : null}
-            {formattedExifData?.dateTime && <Row label={t('exif.capture.time')} value={formattedExifData.dateTime} />}
-            {formattedExifData?.zone && <Row label={t('exif.time.zone')} value={formattedExifData.zone} />}
-            {formattedExifData?.artist && <Row label={t('exif.artist')} value={formattedExifData.artist} />}
-            {formattedExifData?.copyright && <Row label={t('exif.copyright')} value={formattedExifData.copyright} />}
-            {formattedExifData?.software && <Row label={t('exif.software')} value={formattedExifData.software} />}
-          </ExifRowGroup>
-        </ExifSection>
-
-        {formattedExifData
-          && (formattedExifData.shutterSpeed
-            || formattedExifData.iso
-            || formattedExifData.aperture
-            || formattedExifData.exposureBias
-            || formattedExifData.focalLength35mm) && (
+        {f && (f.shutterSpeed || f.iso || f.aperture || f.focalLength || f.focalLength35mm) && (
           <ExifSection title={t('exif.capture.parameters')}>
-            <div className="grid grid-cols-2 gap-2">
-              {formattedExifData.focalLength35mm && (
-                <div className={captureChipClassName}>
-                  <StreamlineImageAccessoriesLensesPhotosCameraShutterPicturePhotographyPicturesPhotoLens className="text-sm text-white/70" />
-                  <span className="text-xs">
-                    {formattedExifData.focalLength35mm}
-                    mm
-                  </span>
-                </div>
-              )}
+            <CaptureParams exif={f} />
+          </ExifSection>
+        )}
 
-              {formattedExifData.aperture && (
-                <div className={captureChipClassName}>
-                  <TablerAperture className="text-sm text-white/70" />
-                  <span className="text-xs">{formattedExifData.aperture}</span>
-                </div>
-              )}
+        {f?.gps && (
+          <ExifSection title={t('exif.gps.location.info')}>
+            {currentPhoto.location && (currentPhoto.location.city || currentPhoto.location.locationName) && (
+              <p className="text-text truncate text-[13px]" title={currentPhoto.location.locationName ?? undefined}>
+                {[currentPhoto.location.city, currentPhoto.location.country].filter(Boolean).join(', ')
+                  || currentPhoto.location.locationName}
+              </p>
+            )}
+            <p className="text-text-secondary font-mono text-xs tabular-nums">
+              {[f.gps.latitude, f.gps.longitude].join(', ')}
+              {f.gps.altitude ? ` · ${f.gps.altitude}m` : ''}
+            </p>
+            {decimalLatitude !== null && decimalLongitude !== null && (
+              <MiniMap latitude={decimalLatitude} longitude={decimalLongitude} photoId={currentPhoto.id} />
+            )}
+          </ExifSection>
+        )}
 
-              {formattedExifData.shutterSpeed && (
-                <div className={captureChipClassName}>
-                  <MaterialSymbolsShutterSpeed className="text-sm text-white/70" />
-                  <span className="text-xs">{formattedExifData.shutterSpeed}</span>
-                </div>
-              )}
-
-              {formattedExifData.iso && (
-                <div className={captureChipClassName}>
-                  <CarbonIsoOutline className="text-sm text-white/70" />
-                  <span className="text-xs">
-                    ISO
-                    {formattedExifData.iso}
-                  </span>
-                </div>
-              )}
-
-              {formattedExifData.exposureBias && (
-                <div className={captureChipClassName}>
-                  <MaterialSymbolsExposure className="text-sm text-white/70" />
-                  <span className="text-xs">{formattedExifData.exposureBias}</span>
-                </div>
-              )}
+        {currentPhoto.tags && currentPhoto.tags.length > 0 && (
+          <ExifSection title={t('exif.tags')}>
+            <div className="flex flex-wrap gap-1.5">
+              {currentPhoto.tags.map(tag => (
+                <MotionButtonBase
+                  type="button"
+                  onClick={() => handleTagClick(tag)}
+                  key={tag}
+                  className="bg-fill-secondary hover:bg-fill text-text inline-flex cursor-pointer items-center rounded-full px-2.5 py-1 text-xs transition-colors duration-200"
+                >
+                  {tag}
+                </MotionButtonBase>
+              ))}
             </div>
           </ExifSection>
         )}
@@ -249,243 +225,90 @@ export const ExifPanelContent: FC<ExifPanelContentProps> = ({
           onActiveRegionChange={onActiveRegionChange}
         />
 
-        {currentPhoto.tags && currentPhoto.tags.length > 0 && (
-          <ExifSection title={t('exif.tags')}>
-            <div className="flex flex-wrap gap-1.5">
-              {currentPhoto.tags.map(tag => (
-                <MotionButtonBase
-                  type="button"
-                  onClick={() => handleTagClick(tag)}
-                  key={tag}
-                  className="glassmorphic-btn border-accent/20 bg-accent/10 inline-flex cursor-pointer items-center rounded-full border px-2 py-1 text-xs text-white/90 backdrop-blur-sm"
-                >
-                  {tag}
-                </MotionButtonBase>
-              ))}
-            </div>
+        {f && (f.camera || f.lens) && (
+          <ExifSection title={t('exif.device.info')}>
+            <InfoGrid
+              cells={[
+                { label: t('exif.camera'), value: displayCamera(exif?.Make, exif?.Model) ?? f.camera, wide: true },
+                { label: t('exif.lens'), value: displayLens(exif?.LensMake, exif?.LensModel) ?? f.lens, wide: true },
+                f.maxAperture && { label: t('exif.max.aperture'), value: `f/${f.maxAperture}` },
+              ]}
+            />
           </ExifSection>
         )}
 
-        {currentPhoto.toneAnalysis && (
+        {fuji && (
+          <ExifSection title={t('exif.fuji.film.simulation')}>
+            <InfoGrid
+              cells={[
+                fuji.FilmMode && { label: t('exif.film.mode'), value: fuji.FilmMode, wide: true },
+                { label: t('exif.dynamic.range'), value: fuji.DynamicRange },
+                { label: t('exif.white.balance.title'), value: fuji.WhiteBalance },
+                { label: t('exif.highlight.tone'), value: fuji.HighlightTone },
+                { label: t('exif.shadow.tone'), value: fuji.ShadowTone },
+                { label: t('exif.saturation'), value: fuji.Saturation },
+                { label: t('exif.sharpness'), value: fuji.Sharpness },
+                { label: t('exif.noise.reduction'), value: fuji.NoiseReduction },
+                { label: t('exif.clarity'), value: fuji.Clarity },
+                { label: t('exif.color.effect'), value: fuji.ColorChromeEffect },
+                { label: t('exif.blue.color.effect'), value: fuji.ColorChromeFxBlue },
+                { label: t('exif.white.balance.fine.tune'), value: fuji.WhiteBalanceFineTune, wide: true },
+                { label: t('exif.grain.effect.intensity'), value: fuji.GrainEffectRoughness },
+                { label: t('exif.grain.effect.size'), value: fuji.GrainEffectSize },
+              ]}
+            />
+          </ExifSection>
+        )}
+
+        {tone && (
           <ExifSection title={t('exif.tone.analysis.title')}>
-            <ExifRowGroup>
-              <Row
-                label={t('exif.tone.type')}
-                value={(() => {
-                  const toneTypeMap = {
-                    'low-key': t('exif.tone.low-key'),
-                    'high-key': t('exif.tone.high-key'),
-                    'normal': t('exif.tone.normal'),
-                    'high-contrast': t('exif.tone.high-contrast'),
-                  }
-                  return toneTypeMap[currentPhoto.toneAnalysis!.toneType] || currentPhoto.toneAnalysis!.toneType
-                })()}
-              />
-              <div className="grid grid-cols-2 gap-x-4 gap-y-1">
-                <Row label={t('exif.brightness.title')} value={`${currentPhoto.toneAnalysis.brightness}%`} />
-                <Row label={t('exif.contrast.title')} value={`${currentPhoto.toneAnalysis.contrast}%`} />
-                <Row
-                  label={t('exif.shadow.ratio')}
-                  value={`${Math.round(currentPhoto.toneAnalysis.shadowRatio * 100)}%`}
-                />
-                <Row
-                  label={t('exif.highlight.ratio')}
-                  value={`${Math.round(currentPhoto.toneAnalysis.highlightRatio * 100)}%`}
-                />
-              </div>
-            </ExifRowGroup>
-          </ExifSection>
-        )}
-
-        {currentPhoto.toneAnalysis && (
-          <ExifSection title={t('exif.histogram')}>
+            <InfoGrid
+              className="grid-cols-4 gap-x-2"
+              cells={[
+                { label: t('exif.brightness.title'), value: `${tone.brightness}%` },
+                { label: t('exif.contrast.title'), value: `${tone.contrast}%` },
+                { label: t('exif.shadow.ratio'), value: `${Math.round(tone.shadowRatio * 100)}%` },
+                { label: t('exif.highlight.ratio'), value: `${Math.round(tone.highlightRatio * 100)}%` },
+              ]}
+            />
             <HistogramChart thumbnailUrl={currentPhoto.thumbnailUrl} />
+            <p className="text-text-tertiary text-[11px]">
+              {t('exif.tone.type')}
+              {' · '}
+              {toneTypes[tone.toneType] || tone.toneType}
+            </p>
           </ExifSection>
         )}
 
-        {formattedExifData && (
-          <Fragment>
-            {(formattedExifData.camera || formattedExifData.lens) && (
-              <ExifSection title={t('exif.device.info')}>
-                <ExifRowGroup>
-                  {formattedExifData.camera && <Row label={t('exif.camera')} value={formattedExifData.camera} />}
-                  {formattedExifData.lens && <Row label={t('exif.lens')} value={formattedExifData.lens} />}
-                  {formattedExifData.lensMake && !formattedExifData.lens?.includes(formattedExifData.lensMake) && (
-                    <Row label={t('exif.lensmake')} value={formattedExifData.lensMake} />
-                  )}
-                  {formattedExifData.focalLength && (
-                    <Row label={t('exif.focal.length.actual')} value={`${formattedExifData.focalLength}mm`} />
-                  )}
-                  {formattedExifData.focalLength35mm && (
-                    <Row label={t('exif.focal.length.equivalent')} value={`${formattedExifData.focalLength35mm}mm`} />
-                  )}
-                  {formattedExifData.maxAperture && (
-                    <Row label={t('exif.max.aperture')} value={`f/${formattedExifData.maxAperture}`} />
-                  )}
-                </ExifRowGroup>
-              </ExifSection>
-            )}
+        <ExifSection title={t('exif.basic.info')}>
+          <InfoGrid
+            cells={[
+              f?.dateTime && { label: t('exif.capture.time'), value: f.dateTime, wide: true },
+              showPhotoFileNames && { label: t('exif.filename'), value: currentPhoto.title, wide: true },
+              { label: t('exif.dimensions'), value: `${currentPhoto.width} × ${currentPhoto.height}` },
+              { label: t('exif.file.size'), value: `${(currentPhoto.size / 1024 / 1024).toFixed(1)} MB` },
+              { label: t('exif.format'), value: currentPhoto.format },
+              megaPixels && { label: t('exif.pixels'), value: `${megaPixels} MP` },
+              f?.colorSpace && { label: t('exif.color.space'), value: f.colorSpace },
+              f?.zone && { label: t('exif.time.zone'), value: f.zone },
+              f?.rating && f.rating > 0 ? { label: t('exif.rating'), value: '★'.repeat(f.rating) } : null,
+              f?.artist && { label: t('exif.artist'), value: f.artist },
+              f?.copyright && { label: t('exif.copyright'), value: f.copyright, wide: true },
+            ]}
+          />
+        </ExifSection>
 
-            {(formattedExifData.exposureMode
-              || formattedExifData.exposureProgram
-              || formattedExifData.meteringMode
-              || formattedExifData.whiteBalance
-              || formattedExifData.lightSource
-              || formattedExifData.flash) && (
-              <ExifSection title={t('exif.capture.mode')}>
-                <ExifRowGroup>
-                  {!isNil(formattedExifData.exposureProgram) && (
-                    <Row label={t('exif.exposureprogram.title')} value={formattedExifData.exposureProgram} />
-                  )}
-                  {!isNil(formattedExifData.exposureMode) && (
-                    <Row label={t('exif.exposure.mode.title')} value={formattedExifData.exposureMode} />
-                  )}
-                  {!isNil(formattedExifData.meteringMode) && (
-                    <Row label={t('exif.metering.mode.type')} value={formattedExifData.meteringMode} />
-                  )}
-                  {!isNil(formattedExifData.whiteBalance) && (
-                    <Row label={t('exif.white.balance.title')} value={formattedExifData.whiteBalance} />
-                  )}
-                  {!isNil(formattedExifData.whiteBalanceBias) && (
-                    <Row label={t('exif.white.balance.bias')} value={`${formattedExifData.whiteBalanceBias} Mired`} />
-                  )}
-                  {!isNil(formattedExifData.wbShiftAB) && (
-                    <Row label={t('exif.white.balance.shift.ab')} value={formattedExifData.wbShiftAB} />
-                  )}
-                  {!isNil(formattedExifData.wbShiftGM) && (
-                    <Row label={t('exif.white.balance.shift.gm')} value={formattedExifData.wbShiftGM} />
-                  )}
-                  {!isNil(formattedExifData.flash) && (
-                    <Row label={t('exif.flash.title')} value={formattedExifData.flash} />
-                  )}
-                  {!isNil(formattedExifData.lightSource) && (
-                    <Row label={t('exif.light.source.type')} value={formattedExifData.lightSource} />
-                  )}
-                  {!isNil(formattedExifData.sceneCaptureType) && (
-                    <Row label={t('exif.scene.capture.type')} value={formattedExifData.sceneCaptureType} />
-                  )}
-                  {!isNil(formattedExifData.flashMeteringMode) && (
-                    <Row label={t('exif.flash.metering.mode')} value={formattedExifData.flashMeteringMode} />
-                  )}
-                </ExifRowGroup>
-              </ExifSection>
-            )}
-
-            {formattedExifData.fujiRecipe && (
-              <ExifSection title={t('exif.fuji.film.simulation')}>
-                <ExifRowGroup>
-                  {formattedExifData.fujiRecipe.FilmMode && (
-                    <Row label={t('exif.film.mode')} value={formattedExifData.fujiRecipe.FilmMode} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.DynamicRange) && (
-                    <Row label={t('exif.dynamic.range')} value={formattedExifData.fujiRecipe.DynamicRange} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.WhiteBalance) && (
-                    <Row label={t('exif.white.balance.title')} value={formattedExifData.fujiRecipe.WhiteBalance} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.HighlightTone) && (
-                    <Row label={t('exif.highlight.tone')} value={formattedExifData.fujiRecipe.HighlightTone} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.ShadowTone) && (
-                    <Row label={t('exif.shadow.tone')} value={formattedExifData.fujiRecipe.ShadowTone} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.Saturation) && (
-                    <Row label={t('exif.saturation')} value={formattedExifData.fujiRecipe.Saturation} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.Sharpness) && (
-                    <Row label={t('exif.sharpness')} value={formattedExifData.fujiRecipe.Sharpness} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.NoiseReduction) && (
-                    <Row label={t('exif.noise.reduction')} value={formattedExifData.fujiRecipe.NoiseReduction} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.Clarity) && (
-                    <Row label={t('exif.clarity')} value={formattedExifData.fujiRecipe.Clarity} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.ColorChromeEffect) && (
-                    <Row label={t('exif.color.effect')} value={formattedExifData.fujiRecipe.ColorChromeEffect} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.ColorChromeFxBlue) && (
-                    <Row label={t('exif.blue.color.effect')} value={formattedExifData.fujiRecipe.ColorChromeFxBlue} />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.WhiteBalanceFineTune) && (
-                    <Row
-                      label={t('exif.white.balance.fine.tune')}
-                      value={formattedExifData.fujiRecipe.WhiteBalanceFineTune}
-                    />
-                  )}
-                  {formattedExifData.fujiRecipe.GrainEffectRoughness && (
-                    <Row
-                      label={t('exif.grain.effect.intensity')}
-                      value={formattedExifData.fujiRecipe.GrainEffectRoughness}
-                    />
-                  )}
-                  {!isNil(formattedExifData.fujiRecipe.GrainEffectSize) && (
-                    <Row label={t('exif.grain.effect.size')} value={formattedExifData.fujiRecipe.GrainEffectSize} />
-                  )}
-                </ExifRowGroup>
-              </ExifSection>
-            )}
-
-            {formattedExifData.gps && (
-              <ExifSection title={t('exif.gps.location.info')} className="gap-3">
-                <ExifRowGroup>
-                  <Row label={t('exif.gps.latitude')} value={formattedExifData.gps.latitude} />
-                  <Row label={t('exif.gps.longitude')} value={formattedExifData.gps.longitude} />
-                  {formattedExifData.gps.altitude && (
-                    <Row label={t('exif.gps.altitude')} value={`${formattedExifData.gps.altitude}m`} />
-                  )}
-                </ExifRowGroup>
-
-                {currentPhoto.location && (
-                  <ExifRowGroup>
-                    {(currentPhoto.location.city || currentPhoto.location.country) && (
-                      <Row
-                        label={t('exif.gps.city')}
-                        value={[currentPhoto.location.city, currentPhoto.location.country].filter(Boolean).join(', ')}
-                      />
-                    )}
-                    {currentPhoto.location.locationName && (
-                      <Row label={t('exif.gps.address')} value={currentPhoto.location.locationName} ellipsis={true} />
-                    )}
-                  </ExifRowGroup>
-                )}
-
-                {decimalLatitude !== null && decimalLongitude !== null && (
-                  <MiniMap latitude={decimalLatitude} longitude={decimalLongitude} photoId={currentPhoto.id} />
-                )}
-              </ExifSection>
-            )}
-
-            {(formattedExifData.brightnessValue
-              || formattedExifData.shutterSpeedValue
-              || formattedExifData.apertureValue
-              || formattedExifData.sensingMethod
-              || formattedExifData.focalPlaneXResolution
-              || formattedExifData.focalPlaneYResolution) && (
-              <ExifSection title={t('exif.technical.parameters')}>
-                <ExifRowGroup>
-                  {formattedExifData.brightnessValue && (
-                    <Row label={t('exif.brightness.value')} value={formattedExifData.brightnessValue} />
-                  )}
-                  {formattedExifData.shutterSpeedValue && (
-                    <Row label={t('exif.shutter.speed.value')} value={formattedExifData.shutterSpeedValue} />
-                  )}
-                  {formattedExifData.apertureValue && (
-                    <Row label={t('exif.aperture.value')} value={formattedExifData.apertureValue} />
-                  )}
-                  {formattedExifData.sensingMethod && (
-                    <Row label={t('exif.sensing.method.type')} value={formattedExifData.sensingMethod} />
-                  )}
-                  {(formattedExifData.focalPlaneXResolution || formattedExifData.focalPlaneYResolution) && (
-                    <Row
-                      label={t('exif.focal.plane.resolution')}
-                      value={`${formattedExifData.focalPlaneXResolution || t('exif.not.available')} × ${formattedExifData.focalPlaneYResolution || t('exif.not.available')}`}
-                    />
-                  )}
-                </ExifRowGroup>
-              </ExifSection>
-            )}
-          </Fragment>
+        {hasMore && (
+          <details className="group border-t border-white/5 pt-4">
+            <summary className="text-text-secondary hover:text-text flex cursor-pointer list-none items-center justify-between text-xs font-semibold tracking-wide">
+              {t('exif.more')}
+              <i
+                className="i-mingcute-down-line transition-transform duration-200 group-open:rotate-180"
+                aria-hidden="true"
+              />
+            </summary>
+            <InfoGrid className="mt-3" cells={moreCells} />
+          </details>
         )}
       </div>
     </ScrollArea>

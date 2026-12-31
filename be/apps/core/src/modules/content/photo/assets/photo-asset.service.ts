@@ -2,16 +2,12 @@ import { Buffer } from 'node:buffer'
 import path from 'node:path'
 
 import type { BuilderConfig, PhotoManifestItem, StorageConfig, StorageObject } from '@afilmory/builder'
-import { createStorageKeyNormalizer } from '@afilmory/builder/photo/index.js'
-import {
-  DEFAULT_CONTENT_TYPE,
-  DEFAULT_DIRECTORY as DEFAULT_THUMBNAIL_DIRECTORY,
-} from '@afilmory/builder/plugins/thumbnail-storage/shared.js'
 import { StorageManager } from '@afilmory/builder/storage/index.js'
 import type { GitHubConfig, ManagedStorageConfig, S3CompatibleConfig } from '@afilmory/builder/storage/interfaces.js'
 import type { PhotoAssetManifest } from '@afilmory/db'
 import { CURRENT_PHOTO_MANIFEST_VERSION, DATABASE_ONLY_PROVIDER, photoAssets } from '@afilmory/db'
 import { DbAccessor } from '@core/database/database.provider'
+import type { DrizzleDb } from '@core/database/tokens'
 import { BizException, ErrorCode } from '@core/errors'
 import { runWithBuilderLogRelay } from '@core/modules/infrastructure/data-sync/builder-log-relay'
 import type {
@@ -39,25 +35,22 @@ import { injectable } from 'tsyringe'
 import { ManifestSyncService } from '../../manifest-sync/manifest-sync.service'
 import type { PhotoChange } from '../../manifest-sync/manifest-sync.types'
 import { PhotoBuilderService } from '../builder/photo-builder.service'
+import { PhotoAssetDeletionService } from '../deletion/photo-asset-deletion.service'
+import { PhotoCommitRecorder } from '../storage/photo-commit-recorder'
+import type { StorageTarget } from '../storage/photo-storage.service'
 import { PhotoStorageService } from '../storage/photo-storage.service'
+import { thumbnailKeyFor } from '../storage/photo-storage-keys'
 import { formatBytesForDisplay, formatBytesToMb, normalizeKeyPath } from '../storage/storage.utils'
 import type { TransactionalUploadProgressEvent } from '../storage/transactional-storage.manager'
 import { TransactionalStorageManager } from '../storage/transactional-storage.manager'
-import type { PhotoAssetListItem, PhotoAssetRecord, PhotoAssetSummary, UploadAssetInput } from './photo-asset.types'
+import type { PhotoAssetListItem, PhotoAssetSummary, UploadAssetInput } from './photo-asset.types'
+import { PhotoRetagService } from './photo-retag.service'
 import { fitUploadsToLimit } from './photo-upload-fit'
-import { inferContentTypeFromKey } from './storage.utils'
-
-const DEFAULT_THUMBNAIL_EXTENSION = {
-  'image/jpeg': '.jpg',
-}[DEFAULT_CONTENT_TYPE]
 
 const VIDEO_EXTENSIONS = new Set(['mov', 'mp4'])
 
 const BASE_PATH_SUFFIX_PATTERN = /^(.*?)(?:-(\d+))?$/
 const SURROUNDING_SLASHES_PATTERN = /^\/+|\/+$/g
-const PATH_SEPARATORS_PATTERN = /[\\/]+/g
-const WHITESPACE_RUN_PATTERN = /\s+/g
-const TRAILING_SLASHES_PATTERN = /\/+$/
 
 type PreparedUploadPlan = {
   original: UploadAssetInput
@@ -66,6 +59,9 @@ type PreparedUploadPlan = {
   groupKey?: string
   isVideo: boolean
   isExisting?: boolean
+  /** For an existing photo getting its video: the object its record points at. */
+  existingObject?: StorageObject
+  existingPhotoId?: string
 }
 
 type UploadAssetsOptions = {
@@ -93,6 +89,9 @@ export class PhotoAssetService {
     private readonly managedStorageService: ManagedStorageService,
     private readonly galleryPushQueue: GalleryPushQueue,
     private readonly manifestSyncService: ManifestSyncService,
+    private readonly photoAssetDeletionService: PhotoAssetDeletionService,
+    private readonly photoCommitRecorder: PhotoCommitRecorder,
+    private readonly photoRetagService: PhotoRetagService,
   ) {}
 
   async listAssets(): Promise<PhotoAssetListItem[]> {
@@ -169,12 +168,6 @@ export class PhotoAssetService {
     return this.convertMbToBytes(planQuota.maxUploadSizeMb)
   }
 
-  async isManagedStorage(): Promise<boolean> {
-    const tenant = requireTenantContext()
-    const { storageConfig } = await this.photoStorageService.resolveConfigForTenant(tenant.tenant.id)
-    return storageConfig.provider === 'managed'
-  }
-
   async findPhotosByIds(photoIds: string[]): Promise<PhotoManifestItem[]> {
     if (photoIds.length === 0) {
       return []
@@ -211,101 +204,23 @@ export class PhotoAssetService {
       return []
     }
 
-    const shouldDeleteFromStorage = options?.deleteFromStorage === true
-    let storageConfigForDeletion: StorageConfig | null = null
-    let managedProviderKey: string | null = null
-    const managedKeysToDelete = new Set<string>()
-
-    if (shouldDeleteFromStorage) {
-      const { builderConfig, storageConfig } = await this.photoStorageService.resolveConfigForTenant(tenant.tenant.id)
-      storageConfigForDeletion = storageConfig
-      managedProviderKey = this.resolveManagedProviderKey(storageConfig)
-      const storageManager = await this.createStorageManager(builderConfig, storageConfig)
-      const thumbnailRemotePrefix = this.resolveThumbnailRemotePrefix(storageConfig)
-      const deletedThumbnailKeys = new Set<string>()
-      const deletedVideoKeys = new Set<string>()
-
-      for (const record of records) {
-        if (record.storageProvider === DATABASE_ONLY_PROVIDER) {
-          continue
-        }
-
-        try {
-          await storageManager.deleteFile(record.storageKey)
-          if (managedProviderKey) {
-            managedKeysToDelete.add(normalizeKeyPath(record.storageKey))
-          }
-        }
-        catch (error) {
-          throw new BizException(ErrorCode.IMAGE_PROCESSING_FAILED, {
-            message: `无法删除存储中的文件 ${record.storageKey}: ${String(error)}`,
-          })
-        }
-
-        for (const videoKey of this.deriveVideoStorageKeys(record.storageKey)) {
-          if (!videoKey || videoKey === record.storageKey || deletedVideoKeys.has(videoKey)) {
-            continue
-          }
-          try {
-            await storageManager.deleteFile(videoKey)
-            deletedVideoKeys.add(videoKey)
-            if (managedProviderKey) {
-              managedKeysToDelete.add(normalizeKeyPath(videoKey))
-            }
-          }
-          catch {
-            // 忽略缺失的 Live Photo 视频文件
-            deletedVideoKeys.add(videoKey)
-          }
-        }
-
-        const thumbnailKey = this.resolveThumbnailStorageKey(record, thumbnailRemotePrefix)
-        if (thumbnailKey && !deletedThumbnailKeys.has(thumbnailKey)) {
-          try {
-            await storageManager.deleteFile(thumbnailKey)
-            deletedThumbnailKeys.add(thumbnailKey)
-          }
-          catch (error) {
-            throw new BizException(ErrorCode.IMAGE_PROCESSING_FAILED, {
-              message: `无法删除缩略图文件 ${thumbnailKey}: ${String(error)}`,
-            })
-          }
-        }
-      }
-    }
-
-    const changes = await db.transaction(async (tx) => {
-      await tx.delete(photoAssets).where(and(eq(photoAssets.tenantId, tenant.tenant.id), inArray(photoAssets.id, ids)))
-      return await this.manifestSyncService.recordDraftsOn(
-        tx,
-        tenant.tenant.id,
-        records.map(record => ({
-          operation: 'delete' as const,
-          photoId: record.photoId,
-          assetId: record.id,
-        })),
-      )
+    const deleteFromStorage = options?.deleteFromStorage === true
+    const changes = await this.photoAssetDeletionService.deleteRecords({
+      tenantId: tenant.tenant.id,
+      records,
+      deleteFromStorage,
+      reason: 'photo.delete',
+      recordManifestChanges: true,
     })
-    this.manifestSyncService.emitChanged(tenant.tenant.id, changes)
 
-    if (managedProviderKey && storageConfigForDeletion) {
-      const keys = [...managedKeysToDelete].filter(key => key.length > 0)
-      if (keys.length > 0) {
-        await this.managedStorageService.deleteFileReferences(managedProviderKey, keys, tenant.tenant.id)
-      }
-      await this.recordManagedStorageSnapshot(storageConfigForDeletion, tenant.tenant.id, 'delete')
-    }
-
-    if (records.length > 0) {
-      await this.billingUsageService.recordEvent({
-        eventType: BILLING_USAGE_EVENT.PHOTO_ASSET_DELETED,
-        quantity: -records.length,
-        metadata: {
-          count: records.length,
-          mode: shouldDeleteFromStorage ? 'db+storage' : 'db-only',
-        },
-      })
-    }
+    await this.billingUsageService.recordEvent({
+      eventType: BILLING_USAGE_EVENT.PHOTO_ASSET_DELETED,
+      quantity: -records.length,
+      metadata: {
+        count: records.length,
+        mode: deleteFromStorage ? 'db+storage' : 'db-only',
+      },
+    })
     return changes
   }
 
@@ -327,6 +242,10 @@ export class PhotoAssetService {
     )
     this.enforceUploadSizeLimit(inputs, uploadSizeLimit)
     const { builderConfig, storageConfig } = await this.photoStorageService.resolveConfigForTenant(tenant.tenant.id)
+    const storageTarget: StorageTarget = {
+      ...(await this.photoStorageService.resolveCurrentStorageTarget(tenant.tenant.id)),
+      storageConfig,
+    }
 
     const builder = this.photoBuilderService.createBuilder(builderConfig)
     this.photoBuilderService.applyStorageConfig(builder, storageConfig)
@@ -426,29 +345,14 @@ export class PhotoAssetService {
       const existingItems = existingItemsRaw.filter(item => !reprocessedKeys.has(item.storageKey))
 
       const activeVideoPlans = this.selectActiveVideoPlans(allPendingPhotoPlans, videoPlans)
-      const existingStorageMap = await this.buildExistingStorageMap(
-        allPendingPhotoPlans,
-        activeVideoPlans,
-        storageManager,
-      )
-      const { incomingBytes } = this.estimateManagedStorageDelta(
-        storageConfig,
-        allPendingPhotoPlans,
-        activeVideoPlans,
-        existingStorageMap,
-      )
+      const { incomingBytes } = this.estimateManagedStorageDelta(storageConfig, allPendingPhotoPlans, activeVideoPlans)
       await this.ensureManagedStorageCapacity({
         storageConfig,
         tenantId: tenant.tenant.id,
         incomingBytes,
       })
       const videoBufferMap = new Map<string, Buffer>()
-      const videoObjectsByBaseName = await this.prepareVideoObjects(
-        activeVideoPlans,
-        storageManager,
-        existingStorageMap,
-        videoBufferMap,
-      )
+      const videoObjectsByBaseName = await this.prepareVideoObjects(activeVideoPlans, storageManager, videoBufferMap)
 
       let processedCount = 0
       const summary = this.createUploadSummary(allPendingPhotoPlans.length, existingItemsRaw.length)
@@ -531,13 +435,12 @@ export class PhotoAssetService {
         storageConfig,
         tenantId: tenant.tenant.id,
         db,
-        existingStorageMap,
+        storageTarget,
         videoBufferMap,
         abortSignal: options?.abortSignal,
         builderLogEmitter,
         progressEmitter: options?.progress,
         onProcessed: async ({ storageObject, manifestItem, change }) => {
-          throwIfAborted()
           processedCount += 1
           summary.inserted += 1
           const action = this.createUploadAction(storageObject, manifestItem, change)
@@ -634,7 +537,12 @@ export class PhotoAssetService {
     }
     catch (error) {
       if (shouldRollbackUploads) {
-        await storageManager.rollbackUploads().catch(() => {})
+        // Photos already saved were committed out of the manager; only uncommitted files go.
+        await this.photoCommitRecorder
+          .rollback(db, storageManager, tenant.tenant.id, storageTarget)
+          .catch((rollbackError) => {
+            this.logger.error('Failed to roll back an upload; its upload intents will clean up', rollbackError)
+          })
       }
       throw error
     }
@@ -857,6 +765,13 @@ export class PhotoAssetService {
         baseName,
         isVideo: false,
         isExisting: true,
+        existingObject: {
+          key: record.storageKey,
+          size: record.size ?? undefined,
+          etag: record.etag ?? undefined,
+          lastModified: record.lastModified ? new Date(record.lastModified) : undefined,
+        },
+        existingPhotoId: record.photoId,
       })
     }
 
@@ -889,64 +804,27 @@ export class PhotoAssetService {
     return activePlans
   }
 
-  private async buildExistingStorageMap(
-    pendingPhotoPlans: PreparedUploadPlan[],
-    activeVideoPlans: PreparedUploadPlan[],
-    storageManager: StorageManager,
-  ): Promise<Map<string, StorageObject>> {
-    const targetKeys = new Set<string>()
-    for (const plan of pendingPhotoPlans) {
-      targetKeys.add(plan.storageKey)
-    }
-    for (const plan of activeVideoPlans) {
-      targetKeys.add(plan.storageKey)
-    }
-
-    if (targetKeys.size === 0) {
-      return new Map()
-    }
-
-    const map = new Map<string, StorageObject>()
-    const storageObjects = await storageManager.listAllFiles()
-    for (const object of storageObjects) {
-      if (!object.key) {
-        continue
-      }
-      const normalizedKey = normalizeKeyPath(object.key)
-      if (targetKeys.has(normalizedKey)) {
-        map.set(normalizedKey, this.normalizeStorageObjectKey(object, normalizedKey))
-      }
-    }
-
-    return map
-  }
-
+  /**
+   * Stages every live photo video. An object already at the key is never adopted: without a record
+   * owning it, it is an orphan, and the upload's own bytes replace it.
+   */
   private async prepareVideoObjects(
     activeVideoPlans: PreparedUploadPlan[],
     storageManager: StorageManager,
-    existingStorageMap: Map<string, StorageObject>,
     stagedVideoBufferMap: Map<string, Buffer>,
   ): Promise<Map<string, StorageObject>> {
     const result = new Map<string, StorageObject>()
     const transactionalManager = storageManager instanceof TransactionalStorageManager ? storageManager : null
 
     for (const plan of activeVideoPlans) {
-      let storageObject = existingStorageMap.get(plan.storageKey)
-      if (!storageObject) {
-        transactionalManager?.stagePrefetchedBuffer(plan.storageKey, plan.original.buffer)
-        storageObject = this.normalizeStorageObjectKey(
-          await storageManager.uploadFile(plan.storageKey, plan.original.buffer, {
-            contentType: plan.original.contentType,
-          }),
-          plan.storageKey,
-        )
-        if (!plan.isExisting) {
-          const resolvedKey = storageObject.key ?? plan.storageKey
-          stagedVideoBufferMap.set(resolvedKey, plan.original.buffer)
-        }
-        existingStorageMap.set(plan.storageKey, storageObject)
-      }
-
+      transactionalManager?.stagePrefetchedBuffer(plan.storageKey, plan.original.buffer)
+      const storageObject = this.normalizeStorageObjectKey(
+        await storageManager.uploadFile(plan.storageKey, plan.original.buffer, {
+          contentType: plan.original.contentType,
+        }),
+        plan.storageKey,
+      )
+      stagedVideoBufferMap.set(storageObject.key ?? plan.storageKey, plan.original.buffer)
       result.set(plan.baseName, storageObject)
     }
 
@@ -962,7 +840,7 @@ export class PhotoAssetService {
     storageConfig: StorageConfig
     tenantId: string
     db: ReturnType<DbAccessor['get']>
-    existingStorageMap: Map<string, StorageObject>
+    storageTarget: StorageTarget
     videoBufferMap: Map<string, Buffer>
     abortSignal?: AbortSignal
     builderLogEmitter?: DataSyncProgressEmitter
@@ -983,7 +861,7 @@ export class PhotoAssetService {
       storageConfig,
       tenantId,
       db,
-      existingStorageMap,
+      storageTarget,
       videoBufferMap,
       abortSignal,
       builderLogEmitter,
@@ -1077,26 +955,32 @@ export class PhotoAssetService {
       }
     }
 
-    for (const plan of pendingPhotoPlans) {
-      throwIfAborted()
-      let storageObject = existingStorageMap.get(plan.storageKey)
-      if (!storageObject) {
-        if (plan.isExisting) {
+    const stagePhoto = async (plan: PreparedUploadPlan): Promise<StorageObject> => {
+      if (plan.isExisting) {
+        if (!plan.existingObject) {
           throw new BizException(ErrorCode.IMAGE_PROCESSING_FAILED, {
             message: `无法在存储中找到现有图片文件 ${plan.storageKey}`,
           })
         }
-
-        transactionalManager?.stagePrefetchedBuffer(plan.storageKey, plan.original.buffer)
-
-        storageObject = this.normalizeStorageObjectKey(
-          await storageManager.uploadFile(plan.storageKey, plan.original.buffer, {
-            contentType: plan.original.contentType,
-          }),
-          plan.storageKey,
-        )
-        existingStorageMap.set(plan.storageKey, storageObject)
+        // Its thumbnail is regenerated in place and belongs to the committed record: never rolled back.
+        if (plan.existingPhotoId) {
+          transactionalManager?.protectKeys([thumbnailKeyFor(storageConfig, plan.existingPhotoId)])
+        }
+        return plan.existingObject
       }
+      // Always the upload's own bytes: an object already at the key has no record, so it is not adopted.
+      transactionalManager?.stagePrefetchedBuffer(plan.storageKey, plan.original.buffer)
+      return this.normalizeStorageObjectKey(
+        await storageManager.uploadFile(plan.storageKey, plan.original.buffer, {
+          contentType: plan.original.contentType,
+        }),
+        plan.storageKey,
+      )
+    }
+
+    for (const plan of pendingPhotoPlans) {
+      throwIfAborted()
+      const storageObject = await stagePhoto(plan)
 
       const resolvedPhotoKey = storageObject.key ?? plan.storageKey
       const videoObject = videoObjectsByBaseName.get(plan.baseName)
@@ -1132,7 +1016,18 @@ export class PhotoAssetService {
         })
       }
 
+      // Checked before anything is written: a client that has gone must not get files for it.
+      throwIfAborted()
       if (transactionalManager) {
+        // Intents first: a crash between the flush and the commit leaves files the sweeper deletes.
+        await this.photoCommitRecorder.reserveOn(
+          db as unknown as DrizzleDb,
+          tenantId,
+          storageTarget,
+          transactionalManager
+            .pendingKeys()
+            .map(key => this.photoCommitRecorder.describeKey(key, storageConfig, item.id)),
+        )
         await transactionalManager.flushUploads({
           onProgress: uploadProgressHandler,
         })
@@ -1209,39 +1104,35 @@ export class PhotoAssetService {
           return { saved: null, change: null }
         }
 
+        // Quota references and the end of the upload intents commit with the row, or not at all.
+        await this.photoCommitRecorder.commitOn(tx as unknown as DrizzleDb, {
+          tenantId,
+          target: storageTarget,
+          record: {
+            storageKey: resolvedPhotoKey,
+            size: snapshot.size ?? storageObject.size ?? plan.original.buffer?.byteLength ?? null,
+            etag: snapshot.etag ?? storageObject.etag ?? null,
+            contentType: plan.original.contentType ?? null,
+          },
+          item,
+          videoObject: videoObject
+            ? { ...videoObject, size: videoObject.size ?? videoBufferMap.get(videoObject.key)?.byteLength }
+            : null,
+        })
+
         const [change] = await this.manifestSyncService.recordDraftsOn(tx, tenantId, [
           { operation: 'upsert', record: saved, publicUrl },
         ])
         return { saved, change }
       })
+      // Committed: a rollback of a later photo must not delete this one's files.
+      transactionalManager?.commitUploads([resolvedPhotoKey, videoObject?.key, thumbnailKeyFor(storageConfig, item.id)])
       if (!saved) {
         throw new BizException(ErrorCode.COMMON_INTERNAL_SERVER_ERROR, { message: '保存上传照片失败，请稍后再试' })
       }
       if (change) {
         this.manifestSyncService.emitChanged(tenantId, [change])
       }
-
-      await this.recordManagedStorageReferences(storageConfig, tenantId, [
-        {
-          storageKey: resolvedPhotoKey,
-          size: snapshot.size ?? storageObject.size ?? plan.original.buffer?.byteLength ?? null,
-          contentType: plan.original.contentType ?? null,
-          etag: snapshot.etag ?? storageObject.etag ?? null,
-          referenceType: 'photo.asset',
-          referenceId: item.id,
-        },
-        ...(videoObject?.key
-          ? [
-              {
-                storageKey: videoObject.key,
-                size: videoObject.size ?? videoBufferMap.get(videoObject.key)?.byteLength ?? null,
-                etag: videoObject.etag ?? null,
-                referenceType: 'photo.asset.video',
-                referenceId: item.id,
-              },
-            ]
-          : []),
-      ])
 
       if (onProcessed) {
         await onProcessed({ plan, storageObject, manifestItem: item, change })
@@ -1266,145 +1157,7 @@ export class PhotoAssetService {
   }
 
   async updateAssetTags(assetId: string, tagsInput: readonly string[]): Promise<PhotoAssetListItem> {
-    const tenant = requireTenantContext()
-    const db = this.dbAccessor.get()
-
-    if (!assetId) {
-      throw new BizException(ErrorCode.COMMON_BAD_REQUEST, { message: '缺少资源 ID' })
-    }
-
-    const record = await db
-      .select()
-      .from(photoAssets)
-      .where(and(eq(photoAssets.tenantId, tenant.tenant.id), eq(photoAssets.id, assetId)))
-      .limit(1)
-      .then(rows => rows[0])
-
-    if (!record) {
-      throw new BizException(ErrorCode.COMMON_NOT_FOUND, { message: '未找到指定的图片资源' })
-    }
-
-    if (!record.manifest?.data) {
-      throw new BizException(ErrorCode.PHOTO_MANIFEST_GENERATION_FAILED, { message: '该资源缺少有效的清单数据' })
-    }
-
-    if (record.storageProvider === DATABASE_ONLY_PROVIDER) {
-      throw new BizException(ErrorCode.COMMON_BAD_REQUEST, { message: '数据库占位资源不支持修改标签' })
-    }
-
-    const normalizedTags = this.normalizeTagList(tagsInput)
-    const { builderConfig, storageConfig } = await this.photoStorageService.resolveConfigForTenant(tenant.tenant.id)
-    const storageManager = await this.createStorageManager(builderConfig, storageConfig)
-    const sanitizeKey = normalizeKeyPath(record.storageKey)
-    const normalizeStorageKey = createStorageKeyNormalizer(storageConfig)
-    const relativeKey = normalizeStorageKey(sanitizeKey)
-    const fileName = path.basename(relativeKey || sanitizeKey)
-    if (!fileName) {
-      throw new BizException(ErrorCode.COMMON_BAD_REQUEST, { message: '无法解析当前图片文件名' })
-    }
-
-    const prefixSegment = this.extractStoragePrefix(sanitizeKey, relativeKey)
-    const tagDirectory = normalizedTags.length > 0 ? this.joinStorageSegments(...normalizedTags) : null
-    const newRelativeKey = tagDirectory ? `${tagDirectory}/${fileName}` : fileName
-    const normalizedRelativeKey = normalizeKeyPath(newRelativeKey)
-    const newStorageKey = prefixSegment
-      ? this.joinStorageSegments(prefixSegment, normalizedRelativeKey)
-      : normalizedRelativeKey
-
-    const manifest = structuredClone(record.manifest)
-    const photoData = manifest.data
-    let storageSnapshot: ReturnType<typeof this.createStorageSnapshot> | null = null
-
-    if (newStorageKey !== record.storageKey) {
-      const moved = this.normalizeStorageObjectKey(
-        await storageManager.moveFile(record.storageKey, newStorageKey, {
-          contentType: inferContentTypeFromKey(newStorageKey),
-        }),
-        newStorageKey,
-      )
-      storageSnapshot = this.createStorageSnapshot(moved)
-      const livePhotoUpdate = await this.relocateLivePhotoVideo(photoData, storageManager, newStorageKey)
-      if (livePhotoUpdate) {
-        photoData.video = {
-          ...photoData.video,
-          type: 'live-photo',
-          videoUrl: livePhotoUpdate.videoUrl,
-          s3Key: livePhotoUpdate.s3Key,
-        }
-      }
-
-      if (storageSnapshot.size !== null) {
-        photoData.size = storageSnapshot.size
-      }
-      if (storageSnapshot.lastModified) {
-        photoData.lastModified = storageSnapshot.lastModified
-      }
-    }
-
-    const originalUrl = await Promise.resolve(storageManager.generatePublicUrl(newStorageKey))
-    photoData.tags = normalizedTags
-    photoData.originalUrl = originalUrl
-    photoData.s3Key = newStorageKey
-
-    const now = new Date().toISOString()
-    const updatePayload: Partial<typeof photoAssets.$inferInsert> = {
-      storageKey: newStorageKey,
-      manifest,
-      updatedAt: now,
-      syncStatus: 'synced',
-    }
-
-    if (storageSnapshot) {
-      updatePayload.size = storageSnapshot.size
-      updatePayload.etag = storageSnapshot.etag
-      updatePayload.lastModified = storageSnapshot.lastModified
-      updatePayload.metadataHash = storageSnapshot.metadataHash
-      updatePayload.syncedAt = now
-    }
-
-    const publicUrl = await this.resolvePublicUrlForRecord({
-      storageManager,
-      storageKey: newStorageKey,
-      storageProvider: record.storageProvider,
-    })
-
-    const committed = await db.transaction(async (tx) => {
-      const [saved] = await tx
-        .update(photoAssets)
-        .set(updatePayload)
-        .where(and(eq(photoAssets.id, record.id), eq(photoAssets.tenantId, tenant.tenant.id)))
-        .returning()
-
-      if (!saved) {
-        return null
-      }
-
-      const [change] = await this.manifestSyncService.recordDraftsOn(tx, tenant.tenant.id, [
-        { operation: 'upsert', record: saved, publicUrl },
-      ])
-      return { saved, change }
-    })
-
-    if (!committed) {
-      throw new BizException(ErrorCode.COMMON_INTERNAL_SERVER_ERROR, { message: '更新标签失败，请稍后再试' })
-    }
-
-    this.manifestSyncService.emitChanged(tenant.tenant.id, [committed.change])
-
-    return {
-      id: committed.saved.id,
-      photoId: committed.saved.photoId,
-      storageKey: committed.saved.storageKey,
-      storageProvider: committed.saved.storageProvider,
-      manifest: committed.saved.manifest,
-      syncedAt: committed.saved.syncedAt,
-      updatedAt: committed.saved.updatedAt,
-      createdAt: committed.saved.createdAt,
-      publicUrl,
-      size: committed.saved.size ?? null,
-      syncStatus: committed.saved.syncStatus,
-      change: committed.change,
-    }
+    return await this.photoRetagService.updateAssetTags(assetId, tagsInput)
   }
 
   private createUploadSummary(pendingCount: number, existingRecords: number): DataSyncResultSummary {
@@ -1663,57 +1416,6 @@ export class PhotoAssetService {
     return normalized.length > 0 ? normalized : null
   }
 
-  private resolveThumbnailStorageKey(record: PhotoAssetRecord, remotePrefix: string | null): string | null {
-    const thumbnailUrl = record.manifest?.data?.thumbnailUrl
-    if (!thumbnailUrl) {
-      return null
-    }
-
-    const photoId = record.photoId ?? record.manifest?.data?.id
-    if (!photoId) {
-      return null
-    }
-
-    const fileName = `${photoId}${DEFAULT_THUMBNAIL_EXTENSION}`
-    if (!remotePrefix) {
-      return fileName
-    }
-
-    return this.joinStorageSegments(remotePrefix, fileName)
-  }
-
-  private resolveThumbnailRemotePrefix(storageConfig: StorageConfig): string | null {
-    const directory = this.normalizeStorageSegment(DEFAULT_THUMBNAIL_DIRECTORY)
-    if (!directory) {
-      return null
-    }
-
-    if (storageConfig.provider === 's3' || storageConfig.provider === 'oss' || storageConfig.provider === 'cos') {
-      const base = this.normalizeStorageSegment((storageConfig as S3CompatibleConfig).prefix)
-      return this.joinStorageSegments(base, directory)
-    }
-
-    if (storageConfig.provider === 'github') {
-      return directory
-    }
-
-    return directory
-  }
-
-  private normalizeStorageSegment(value?: string | null): string | null {
-    if (typeof value !== 'string') {
-      return null
-    }
-
-    const trimmed = value.trim()
-    if (!trimmed) {
-      return null
-    }
-
-    const normalized = trimmed.replaceAll('\\', '/').replaceAll(SURROUNDING_SLASHES_PATTERN, '')
-    return normalized.length > 0 ? normalized : null
-  }
-
   private joinStorageSegments(...segments: Array<string | null | undefined>): string {
     const filtered: string[] = []
     for (const segment of segments) {
@@ -1728,17 +1430,6 @@ export class PhotoAssetService {
     }
 
     return filtered.join('/')
-  }
-
-  private deriveVideoStorageKeys(storageKey: string): string[] {
-    const ext = path.extname(storageKey)
-    const base = ext ? storageKey.slice(0, -ext.length) : storageKey
-    if (!base) {
-      return []
-    }
-
-    const variants = ['.mov', '.MOV', '.mp4', '.MP4']
-    return variants.map(variant => `${base}${variant}`)
   }
 
   private normalizeStorageObjectKey(object: StorageObject, fallbackKey: string): StorageObject {
@@ -1769,51 +1460,6 @@ export class PhotoAssetService {
     return base.trim().toLowerCase()
   }
 
-  private normalizeTagList(input: readonly string[] | undefined): string[] {
-    if (!Array.isArray(input) || input.length === 0) {
-      return []
-    }
-
-    const seen = new Set<string>()
-    const normalized: string[] = []
-
-    for (const raw of input) {
-      if (typeof raw !== 'string') {
-        continue
-      }
-      const sanitized = raw.replaceAll(PATH_SEPARATORS_PATTERN, '-').replaceAll(WHITESPACE_RUN_PATTERN, ' ').trim()
-      if (!sanitized || sanitized === '.' || sanitized === '..') {
-        continue
-      }
-      const truncated = sanitized.slice(0, 64)
-      const key = truncated.toLowerCase()
-      if (seen.has(key)) {
-        continue
-      }
-      seen.add(key)
-      normalized.push(truncated)
-      if (normalized.length >= 32) {
-        break
-      }
-    }
-
-    return normalized
-  }
-
-  private extractStoragePrefix(fullKey: string, relativeKey: string): string | null {
-    if (!fullKey || fullKey === relativeKey) {
-      return null
-    }
-
-    const diffLength = fullKey.length - relativeKey.length
-    if (diffLength <= 0) {
-      return null
-    }
-
-    const prefix = fullKey.slice(0, diffLength).replace(TRAILING_SLASHES_PATTERN, '')
-    return prefix.length > 0 ? prefix : null
-  }
-
   private resolveManagedProviderKey(storageConfig: StorageConfig): string | null {
     if (storageConfig.provider !== 'managed') {
       return null
@@ -1831,7 +1477,6 @@ export class PhotoAssetService {
     storageConfig: StorageConfig,
     pendingPhotoPlans: PreparedUploadPlan[],
     activeVideoPlans: PreparedUploadPlan[],
-    existingStorageMap: Map<string, StorageObject>,
   ): { providerKey: string | null, incomingBytes: number, incomingFiles: number } {
     const providerKey = this.resolveManagedProviderKey(storageConfig)
     if (!providerKey) {
@@ -1844,7 +1489,7 @@ export class PhotoAssetService {
 
     const appendPlan = (plan: PreparedUploadPlan) => {
       const normalizedKey = normalizeKeyPath(plan.storageKey)
-      if (!normalizedKey || plan.isExisting || existingStorageMap.has(normalizedKey) || seenKeys.has(normalizedKey)) {
+      if (!normalizedKey || plan.isExisting || seenKeys.has(normalizedKey)) {
         return
       }
       seenKeys.add(normalizedKey)
@@ -1914,54 +1559,6 @@ export class PhotoAssetService {
     }
   }
 
-  private async recordManagedStorageReferences(
-    storageConfig: StorageConfig,
-    tenantId: string,
-    references: Array<{
-      storageKey: string
-      size?: number | null
-      contentType?: string | null
-      etag?: string | null
-      referenceType?: string | null
-      referenceId?: string | null
-    }>,
-  ): Promise<void> {
-    if (storageConfig.provider !== 'managed') {
-      return
-    }
-
-    const managedConfig = storageConfig as ManagedStorageConfig
-    const providerKey = managedConfig.providerKey ?? managedConfig.upstream.provider
-    if (!providerKey || references.length === 0) {
-      return
-    }
-
-    const tasks = references
-      .map(reference => ({
-        ...reference,
-        storageKey: normalizeKeyPath(reference.storageKey),
-      }))
-      .filter(reference => reference.storageKey.length > 0)
-      .map(reference =>
-        this.managedStorageService.upsertFileReference({
-          tenantId,
-          providerKey,
-          storageProvider: managedConfig.upstream.provider,
-          storageKey: reference.storageKey,
-          size: reference.size ?? null,
-          contentType: reference.contentType ?? null,
-          etag: reference.etag ?? null,
-          referenceType: reference.referenceType ?? null,
-          referenceId: reference.referenceId ?? null,
-        }))
-
-    if (tasks.length === 0) {
-      return
-    }
-
-    await Promise.all(tasks)
-  }
-
   private async recordManagedStorageSnapshot(
     storageConfig: StorageConfig,
     tenantId: string,
@@ -1979,43 +1576,6 @@ export class PhotoAssetService {
       totalBytes: usage.totalBytes,
       fileCount: usage.fileCount,
     })
-  }
-
-  private async relocateLivePhotoVideo(
-    manifest: PhotoManifestItem,
-    storageManager: StorageManager,
-    newPhotoKey: string,
-  ): Promise<{ s3Key: string, videoUrl: string } | null> {
-    const { video } = manifest
-    if (!video || video.type !== 'live-photo' || !video.s3Key) {
-      return null
-    }
-
-    const normalizedVideoKey = normalizeKeyPath(video.s3Key)
-    const { basePath: newPhotoBase } = this.splitStorageKey(newPhotoKey)
-    if (!newPhotoBase) {
-      return null
-    }
-
-    const extension = path.extname(normalizedVideoKey) || '.mov'
-    const nextVideoKey = `${newPhotoBase}${extension}`
-
-    if (nextVideoKey === normalizedVideoKey) {
-      const videoUrl = await Promise.resolve(storageManager.generatePublicUrl(nextVideoKey))
-      return { s3Key: nextVideoKey, videoUrl }
-    }
-
-    const moved = this.normalizeStorageObjectKey(
-      await storageManager.moveFile(normalizedVideoKey, nextVideoKey, {
-        contentType: inferContentTypeFromKey(nextVideoKey),
-      }),
-      nextVideoKey,
-    )
-    const videoUrl = await Promise.resolve(storageManager.generatePublicUrl(moved.key ?? nextVideoKey))
-    return {
-      s3Key: moved.key ?? nextVideoKey,
-      videoUrl,
-    }
   }
 
   private async resolvePublicUrlForRecord(params: {

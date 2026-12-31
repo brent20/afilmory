@@ -47,6 +47,17 @@ interface B2ListFileNamesResponse {
   nextFileName?: string | null
 }
 
+/** One version of a file: an upload, or a hide marker that makes a key look deleted. */
+interface B2FileVersion extends B2FileInfo {
+  action?: 'upload' | 'hide' | 'start' | 'folder' | string
+}
+
+interface B2ListFileVersionsResponse {
+  files?: B2FileVersion[]
+  nextFileName?: string | null
+  nextFileId?: string | null
+}
+
 interface B2GetUploadUrlResponse {
   uploadUrl: string
   authorizationToken: string
@@ -422,6 +433,58 @@ export class B2StorageProvider implements StorageProvider {
     return file
   }
 
+  /**
+   * Every version under a prefix, hide markers included. Unlike the listings used for sync, this
+   * ignores `maxFileLimit` and `excludeRegex`: it is used to delete, and a delete must reach all of it.
+   */
+  private async listVersions(remotePrefix: string): Promise<B2FileVersion[]> {
+    const versions: B2FileVersion[] = []
+    let startFileName: string | undefined
+    let startFileId: string | undefined
+
+    do {
+      const response = await this.apiRequest<B2ListFileVersionsResponse>('b2_list_file_versions', {
+        bucketId: this.config.bucketId,
+        prefix: remotePrefix || undefined,
+        startFileName,
+        startFileId,
+        maxFileCount: MAX_PAGE_SIZE,
+      })
+      versions.push(...(response.files ?? []))
+      startFileName = response.nextFileName ?? undefined
+      startFileId = response.nextFileId ?? undefined
+    } while (startFileName)
+
+    return versions
+  }
+
+  private async listVersionsOf(remoteKey: string): Promise<B2FileVersion[]> {
+    const versions = await this.listVersions(remoteKey)
+    return versions.filter(version => version.fileName === remoteKey)
+  }
+
+  /**
+   * Deleting only the newest version of a key uncovers the one before it, so a deleted file comes
+   * back and its older versions keep being billed. Every version is deleted instead.
+   */
+  private async deleteVersions(versions: readonly B2FileVersion[]): Promise<void> {
+    for (const version of versions) {
+      try {
+        await this.apiRequest('b2_delete_file_version', {
+          fileId: version.fileId,
+          fileName: version.fileName,
+        })
+      }
+      catch (error) {
+        // Already gone, e.g. deleted by a concurrent retry: the outcome we want.
+        if (error instanceof Error && error.message.includes('file_not_present')) {
+          continue
+        }
+        throw error
+      }
+    }
+  }
+
   private async downloadFile(remoteKey: string, attempt = 0): Promise<Buffer | null> {
     const auth = await this.authorize(attempt > 0)
     const bucketName = await this.getBucketName()
@@ -491,7 +554,7 @@ export class B2StorageProvider implements StorageProvider {
     return text ? (JSON.parse(text) as B2FileInfo) : { fileName: remoteKey, fileId: '', contentLength: data.byteLength }
   }
 
-  private async copyFile(
+  private async copyFileVersion(
     sourceFile: B2FileInfo,
     targetRemoteKey: string,
     options?: StorageUploadOptions,
@@ -600,29 +663,26 @@ export class B2StorageProvider implements StorageProvider {
     return map
   }
 
-  async deleteFile(key: string): Promise<void> {
-    const remoteKey = this.toRemoteKey(key)
-    const file = await this.resolveFile(remoteKey)
-    if (!file) {
-      return
-    }
-
-    await this.apiRequest('b2_delete_file_version', {
-      fileId: file.fileId,
-      fileName: remoteKey,
-    })
+  async exists(key: string): Promise<boolean> {
+    return (await this.resolveFile(this.toRemoteKey(key))) !== null
   }
 
+  async deleteFile(key: string): Promise<void> {
+    const remoteKey = this.toRemoteKey(key)
+    await this.deleteVersions(await this.listVersionsOf(remoteKey))
+  }
+
+  /** Deletes every version under the prefix and resolves only once nothing is left there. */
   async deleteFolder(prefix: string): Promise<void> {
     const normalizedPrefix = sanitizePath(prefix)
-    const targetPrefix = normalizedPrefix ? `${normalizedPrefix}/` : ''
-    const allFiles = await this.listAllFiles()
-    const keysToDelete = allFiles
-      .map(file => file.key)
-      .filter((key): key is string => Boolean(key) && (!targetPrefix || key.startsWith(targetPrefix)))
+    const remoteFolder = normalizedPrefix ? this.toRemoteKey(normalizedPrefix) : this.prefix
+    const remotePrefix = remoteFolder ? `${remoteFolder}/` : ''
 
-    for (const key of keysToDelete) {
-      await this.deleteFile(key)
+    await this.deleteVersions(await this.listVersions(remotePrefix))
+
+    const remaining = await this.listVersions(remotePrefix)
+    if (remaining.length > 0) {
+      throw new Error(`B2 deleteFolder 未完成：${remotePrefix || '/'} 下仍有 ${remaining.length} 个文件版本`)
     }
   }
 
@@ -632,6 +692,19 @@ export class B2StorageProvider implements StorageProvider {
     const storageObject = this.toStorageObject({ ...file, fileName: remoteKey, contentLength: data.byteLength })
     if (!storageObject) {
       throw new Error(`上传成功但无法转换为存储对象：${remoteKey}`)
+    }
+    return storageObject
+  }
+
+  async copyFile(sourceKey: string, targetKey: string, options?: StorageUploadOptions): Promise<StorageObject> {
+    const sourceFile = await this.resolveFile(this.toRemoteKey(sourceKey))
+    if (!sourceFile) {
+      throw new Error(`B2 copy 失败：源文件不存在 ${sourceKey}`)
+    }
+    const copied = await this.copyFileVersion(sourceFile, this.toRemoteKey(targetKey), options)
+    const storageObject = this.toStorageObject({ ...copied })
+    if (!storageObject) {
+      throw new Error(`B2 copy 失败：无法解析目标文件 ${targetKey}`)
     }
     return storageObject
   }
@@ -657,11 +730,8 @@ export class B2StorageProvider implements StorageProvider {
       throw new Error(`B2 move 失败：源文件不存在 ${sourceKey}`)
     }
 
-    const copied = await this.copyFile(sourceFile, targetRemote, options)
-    await this.apiRequest('b2_delete_file_version', {
-      fileId: sourceFile.fileId,
-      fileName: sourceRemote,
-    })
+    const copied = await this.copyFileVersion(sourceFile, targetRemote, options)
+    await this.deleteVersions(await this.listVersionsOf(sourceRemote))
 
     const storageObject = this.toStorageObject({
       fileId: copied.fileId,

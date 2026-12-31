@@ -1,96 +1,76 @@
-import { useScrollViewElement } from '@afilmory/ui'
+import { photoLoader } from '@afilmory/data'
 import clsx from 'clsx'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { useAtomValue } from 'jotai'
 
 import { useHasActiveFilters } from '~/hooks/useHasActiveFilters'
 import { useContextPhotos } from '~/hooks/usePhotoViewer'
-import { useVisiblePhotosDateRange } from '~/hooks/useVisiblePhotosDateRange'
 
-import type { PanelType } from './ActionPanel'
-import { ActionPanel } from './ActionPanel'
-import { ActiveFiltersHero } from './ActiveFiltersHero'
 import { AfilmoryBadge } from './AfilmoryBadge'
+import { CanvasView } from './canvas/CanvasView'
 import { useCanvasUrlSync } from './canvas/useCanvasUrlSync'
 import { useEffectiveViewMode } from './canvas/useEffectiveViewMode'
-import { ListView } from './ListView'
-import { MasonryView } from './MasonryView'
+import { EmptyGallery } from './EmptyGallery'
+import { FilterTitle } from './filters/FilterTitle'
+import { MapScale } from './MapScale'
+import { OpeningFrame } from './opening/OpeningFrame'
 import { PageFooter } from './PageFooter'
 import { PageHeader } from './PageHeader'
-
-const CanvasView = lazy(() => import('./canvas/CanvasView').then(module => ({ default: module.CanvasView })))
+import { ScaleCapsule } from './ScaleCapsule'
+import { homeViewAtom } from './sections/atoms'
+import { galleryHasLocations } from './sections/has-locations'
+import { SectionedGallery } from './sections/SectionedGallery'
+import { useHomeViewUrlSync } from './sections/useHomeViewUrlSync'
+import { resolveScale } from './sections/view-state'
 
 export const PhotosRoot = () => {
   useCanvasUrlSync()
+  useHomeViewUrlSync()
   const viewMode = useEffectiveViewMode()
-  const [showFloatingActions, setShowFloatingActions] = useState(false)
-
+  const view = useAtomValue(homeViewAtom)
+  const scale = resolveScale(view.scale, galleryHasLocations())
   const photos = useContextPhotos()
-  const { dateRange, handleRender } = useVisiblePhotosDateRange(photos)
-  const scrollElement = useScrollViewElement()
-
-  const [activePanel, setActivePanel] = useState<PanelType | null>(null)
-
-  // 监听滚动，控制浮动组件的显示
-  useEffect(() => {
-    if (!scrollElement) {
-      return
-    }
-
-    const handleScroll = () => {
-      const { scrollTop } = scrollElement
-      setShowFloatingActions(scrollTop > 500)
-    }
-
-    scrollElement.addEventListener('scroll', handleScroll, { passive: true })
-    return () => {
-      scrollElement.removeEventListener('scroll', handleScroll)
-    }
-  }, [scrollElement])
-
   const hasActiveFilters = useHasActiveFilters()
+
+  if (photoLoader.getPhotos().length === 0) {
+    return <EmptyGallery />
+  }
 
   if (viewMode === 'canvas') {
     return (
       <>
         <PageHeader />
-        {photos.length === 0 && hasActiveFilters ? (
-          <ActiveFiltersHero />
-        ) : (
-          <Suspense fallback={null}>
-            <CanvasView />
-          </Suspense>
-        )}
+        {photos.length === 0 && hasActiveFilters ? <FilterTitle /> : <CanvasView />}
         <AfilmoryBadge />
+      </>
+    )
+  }
+
+  if (scale === 'map') {
+    return (
+      <>
+        <PageHeader />
+        <MapScale photos={photos} />
+        <ScaleCapsule />
       </>
     )
   }
 
   return (
     <>
-      <PageHeader
-        dateRange={dateRange.formattedRange}
-        location={dateRange.location}
-        showDateRange={showFloatingActions && !!dateRange.formattedRange}
-      />
+      <PageHeader />
 
-      {hasActiveFilters && <ActiveFiltersHero />}
+      {hasActiveFilters ? <FilterTitle /> : <OpeningFrame />}
 
-      <div className={clsx('p-1 **:select-none! lg:px-0', 'pb-20 lg:pb-24', !hasActiveFilters && 'mt-12')}>
-        {viewMode === 'list' ? <ListView photos={photos} /> : <MasonryView photos={photos} onRender={handleRender} />}
+      <div className={clsx('**:select-none!', 'pb-20 lg:pb-24', !hasActiveFilters && 'pt-4')}>
+        {/* Re-keyed on every change of scale or layout so the new arrangement racks into focus. */}
+        <div key={`${scale}:${view.layout}`} className="animate-rack-focus">
+          <SectionedGallery photos={photos} scale={scale} layout={view.layout} />
+        </div>
       </div>
 
+      <ScaleCapsule />
       <PageFooter />
       <AfilmoryBadge />
-
-      <ActionPanel
-        open={!!activePanel}
-        onOpenChange={(open) => {
-          if (!open) {
-            setActivePanel(null)
-          }
-        }}
-        type={activePanel}
-      />
     </>
   )
 }
