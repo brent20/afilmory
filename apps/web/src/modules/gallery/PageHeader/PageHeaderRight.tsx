@@ -6,13 +6,13 @@ import {
   DropdownMenuTrigger,
 } from '@afilmory/ui'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useAtom, useAtomValue, useSetAtom } from 'jotai'
+import { useAtomValue, useSetAtom } from 'jotai'
 import { LogIn, LogOut, User } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Link, useNavigate } from 'react-router'
 
-import { DEFAULT_SORT_ORDER, gallerySettingAtom, isCommandPaletteOpenAtom } from '~/atoms/app'
+import { isCommandPaletteOpenAtom } from '~/atoms/app'
 import { sessionMembershipAtom, sessionUserAtom } from '~/atoms/session'
 import { injectConfig, siteConfig } from '~/config'
 import { useMobile } from '~/hooks/useMobile'
@@ -20,28 +20,16 @@ import { authApi, canAccessDashboard } from '~/lib/api/auth'
 import { isPrivateShare } from '~/lib/private-share'
 
 import { UserAvatar } from '../../social/comments/UserAvatar'
-import { useEffectiveViewMode } from '../canvas/useEffectiveViewMode'
-import { ViewPanel } from '../panels/ViewPanel'
+import { LanguageSwitcher } from './LanguageSwitcher'
 import { PrivateDownloadAllButton } from './PrivateDownloadAllButton'
 import { ActionIconButton, resolveSocialUrl } from './utils'
 
 export const PageHeaderRight = () => {
   const { t } = useTranslation()
   const isMobile = useMobile()
-  const [gallerySetting] = useAtom(gallerySettingAtom)
   const setCommandPaletteOpen = useSetAtom(isCommandPaletteOpenAtom)
-  const navigate = useNavigate()
   const sessionUser = useAtomValue(sessionUserAtom)
-
-  // 计算视图设置是否有自定义配置
-  const hasViewCustomization = gallerySetting.sortOrder !== DEFAULT_SORT_ORDER
-
-  // 计算过滤器数量
-  const filterCount
-    = gallerySetting.selectedTags.length
-      + gallerySetting.selectedCameras.length
-      + gallerySetting.selectedLenses.length
-      + (gallerySetting.selectedRatings !== null ? 1 : 0)
+  const navigate = useNavigate()
 
   return (
     <div className="flex items-center gap-1 lg:gap-1.5">
@@ -51,17 +39,10 @@ export const PageHeaderRight = () => {
           icon="i-mingcute-search-line"
           title={t('action.search.unified.title')}
           onClick={() => setCommandPaletteOpen(true)}
-          badge={filterCount}
         />
 
-        {/* Desktop only: Map Link */}
         {!isMobile && (
           <>
-            <ActionIconButton
-              icon="i-mingcute-map-pin-line"
-              title={t('action.map.explore')}
-              onClick={() => navigate('/map')}
-            />
             {!isPrivateShare() && (
               <ActionIconButton
                 icon="i-mingcute-chart-bar-line"
@@ -74,21 +55,7 @@ export const PageHeaderRight = () => {
           </>
         )}
 
-        {/* Desktop only: sort lives in its own dropdown (masonry/list is the segment to the left).
-            On mobile, sort is folded into the 3-dot menu. */}
-        {!isMobile && (
-          <DesktopViewButton
-            icon={
-              gallerySetting.sortOrder === 'asc'
-                ? 'i-mingcute-sort-ascending-line'
-                : 'i-mingcute-sort-descending-line'
-            }
-            title={t('action.sort.mode')}
-            badge={hasViewCustomization ? '●' : undefined}
-          >
-            <ViewPanel />
-          </DesktopViewButton>
-        )}
+        <LanguageSwitcher />
 
         {isMobile && <MoreActionMenu />}
       </div>
@@ -105,9 +72,6 @@ export const PageHeaderRight = () => {
 
 const MoreActionMenu = () => {
   const { t } = useTranslation()
-  const [settings, setSettings] = useAtom(gallerySettingAtom)
-  const viewMode = useEffectiveViewMode()
-
   const githubUrl
     = siteConfig.social && siteConfig.social.github
       ? resolveSocialUrl(siteConfig.social.github, { baseUrl: 'https://github.com/' })
@@ -117,8 +81,6 @@ const MoreActionMenu = () => {
       ? resolveSocialUrl(siteConfig.social.twitter, { baseUrl: 'https://twitter.com/', stripAt: true })
       : undefined
   const hasRss = true
-  const contactUrl = siteConfig.social?.contact?.trim() || siteConfig.author.url
-  const hasSortCustomization = settings.sortOrder !== DEFAULT_SORT_ORDER
 
   return (
     <DropdownMenu>
@@ -129,61 +91,9 @@ const MoreActionMenu = () => {
           aria-label="More options"
         >
           <i className="i-mingcute-more-2-line text-lg" aria-hidden="true" />
-          {hasSortCustomization && (
-            <span className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-blue-500">
-              <span className="sr-only">{t('action.sort.oldest.first')}</span>
-            </span>
-          )}
         </button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" className="min-w-[180px]">
-        <div className="px-2 py-1.5 text-xs font-medium text-white/50">{t('action.view.title')}</div>
-        <DropdownMenuItem
-          onClick={() => setSettings(prev => ({ ...prev, viewMode: 'masonry' }))}
-          className="justify-between"
-        >
-          <span className="flex items-center gap-2">
-            <i className="i-mingcute-grid-line text-base" />
-            {t('gallery.view.masonry')}
-          </span>
-          {viewMode === 'masonry' && <i className="i-mingcute-check-line text-base" />}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          onClick={() => setSettings(prev => ({ ...prev, viewMode: 'list' }))}
-          className="justify-between"
-        >
-          <span className="flex items-center gap-2">
-            <i className="i-mingcute-list-ordered-line text-base" />
-            {t('gallery.view.list')}
-          </span>
-          {viewMode === 'list' && <i className="i-mingcute-check-line text-base" />}
-        </DropdownMenuItem>
-
-        <DropdownMenuSeparator />
-
-        <DropdownMenuItem
-          onClick={() => setSettings(prev => ({ ...prev, sortOrder: 'desc' }))}
-          className="justify-between"
-        >
-          <span className="flex items-center gap-2">
-            <i className="i-mingcute-sort-descending-line text-base" />
-            {t('action.sort.newest.first')}
-          </span>
-          {settings.sortOrder === 'desc' && <i className="i-mingcute-check-line text-base" />}
-        </DropdownMenuItem>
-        <DropdownMenuItem
-          onClick={() => setSettings(prev => ({ ...prev, sortOrder: 'asc' }))}
-          className="justify-between"
-        >
-          <span className="flex items-center gap-2">
-            <i className="i-mingcute-sort-ascending-line text-base" />
-            {t('action.sort.oldest.first')}
-          </span>
-          {settings.sortOrder === 'asc' && <i className="i-mingcute-check-line text-base" />}
-        </DropdownMenuItem>
-
-        <DropdownMenuSeparator />
-
         {!isPrivateShare() && (
           <DropdownMenuItem asChild>
             <Link to="/metrics" className="flex items-center gap-2">
@@ -192,6 +102,18 @@ const MoreActionMenu = () => {
             </Link>
           </DropdownMenuItem>
         )}
+        <DropdownMenuItem asChild>
+          <Link to="/work" className="flex items-center gap-2">
+            <i className="i-mingcute-mail-fill text-base" />
+            Work Together
+          </Link>
+        </DropdownMenuItem>
+        <DropdownMenuItem asChild>
+          <Link to="/photography-rights" className="flex items-center gap-2">
+            <i className="i-mingcute-information-fill text-base" />
+            Usage Info
+          </Link>
+        </DropdownMenuItem>
         {githubUrl && (
           <DropdownMenuItem asChild>
             <a href={githubUrl} target="_blank" rel="noreferrer" className="flex items-center gap-2">
@@ -216,58 +138,12 @@ const MoreActionMenu = () => {
             </a>
           </DropdownMenuItem>
         )}
-        {contactUrl && (
-          <DropdownMenuItem asChild>
-            <Link to="/work" className="flex items-center gap-2">
-              <i className="i-mingcute-mail-fill text-base" />
-              Work Together
-            </Link>
-          </DropdownMenuItem>
-        )}
-        <DropdownMenuItem asChild>
-          <Link to="/photography-rights" className="flex items-center gap-2">
-            <i className="i-mingcute-information-fill text-base" />
-            Usage Info
-          </Link>
-        </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>
   )
 }
 
-const DesktopViewButton = ({
-  icon,
-  title,
-  badge,
-  children,
-}: {
-  icon: string
-  title: string
-  badge?: number | string
-  children: React.ReactNode
-}) => {
-  return (
-    <DropdownMenu>
-      <DropdownMenuTrigger asChild>
-        <button
-          type="button"
-          className="relative flex size-7 items-center justify-center rounded-full text-white/60 transition-colors duration-200 hover:bg-white/10 hover:text-white lg:size-8"
-          title={title}
-          aria-label={title}
-        >
-          <i className={`${icon} text-sm lg:text-base`} aria-hidden="true" />
-          {badge && (
-            <span className="absolute -top-0.5 -right-0.5 flex size-2 items-center justify-center rounded-full bg-blue-500 lg:size-2.5">
-              <span className="sr-only">{badge}</span>
-            </span>
-          )}
-        </button>
-      </DropdownMenuTrigger>
-      <DropdownMenuContent align="center">{children}</DropdownMenuContent>
-    </DropdownMenu>
-  )
-}
-
+// 登录按钮
 const LoginButton = () => {
   const { t } = useTranslation()
   const [isOpen, setIsOpen] = useState(false)
@@ -316,6 +192,7 @@ const LoginButton = () => {
   )
 }
 
+// 登录平台图标
 const LoginPlatformIcon = ({ provider }: { provider: string }) => {
   switch (provider) {
     case 'apple': {
@@ -352,6 +229,7 @@ const LoginPlatformIcon = ({ provider }: { provider: string }) => {
   }
 }
 
+// 用户菜单按钮
 const UserMenuButton = ({
   user,
 }: {

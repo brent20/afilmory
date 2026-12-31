@@ -15,7 +15,7 @@ import {
   useViewerMobileInteractions,
   useViewerTransitions,
 } from '@afilmory/viewer-motion'
-import { PanelRightOpen } from 'lucide-react'
+import { useAtom } from 'jotai'
 import { AnimatePresence, m } from 'motion/react'
 import { Fragment, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -36,12 +36,17 @@ import type { PhotoManifest } from '~/types/photo'
 import { ReactionRail } from '../social'
 import { canUsePhotoReactions } from '../social/reaction-availability'
 import { PhotoViewCounter } from '../views/PhotoViewCounter'
+import { ContainedImageFrame } from './ContainedImageFrame'
 import { resolvePhotoViewerEntryState, shouldHideCurrentViewerImage } from './entry-animation-state'
+import { FILM_STRIP } from './film-strip'
 import { GalleryThumbnail } from './GalleryThumbnail'
 import { MobilePhotoInspectorSheet } from './MobilePhotoInspectorSheet'
 import { getRenderablePhotoRegions } from './photo-region-bounds'
+import { PhotoCaption } from './PhotoCaption'
 import { PrivateDownloadButton } from './PrivateDownloadButton'
 import { ProgressiveImage } from './ProgressiveImage'
+import { showAllRegionsAtom } from './regions-visibility'
+import { useDesktopInfoPanel } from './useDesktopInfoPanel'
 import { usePhotoPrefetch } from './usePhotoPrefetch'
 
 interface PhotoViewerProps {
@@ -56,11 +61,15 @@ interface PhotoViewerProps {
   onExitComplete?: () => void
 }
 
-const AFILMORY_VIEWER_FRAME_LAYOUT = {
-  desktopSidebarWidthRem: 20,
-  desktopThumbnailStripHeight: 64,
-  mobileThumbnailStripHeight: 48,
-} as const
+const DESKTOP_SIDEBAR_WIDTH_REM = 20
+
+const getDesktopSidebarWidthPx = () => {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return DESKTOP_SIDEBAR_WIDTH_REM * 16
+  }
+  const fontSize = Number.parseFloat(window.getComputedStyle(document.documentElement).fontSize || '16')
+  return DESKTOP_SIDEBAR_WIDTH_REM * (Number.isNaN(fontSize) ? 16 : fontSize)
+}
 
 export const PhotoViewer = ({
   photos,
@@ -80,7 +89,11 @@ export const PhotoViewer = ({
   const swiperRef = useRef<SwiperType | null>(null)
   const [isImageZoomed, setIsImageZoomed] = useState(false)
   const [isCurrentImageVisualReady, setIsCurrentImageVisualReady] = useState(false)
-  const [isDesktopInspectorVisible, setIsDesktopInspectorVisible] = useState(!isMobile)
+  const {
+    isOpen: isDesktopInspectorVisible,
+    close: closeDesktopInspector,
+    toggle: toggleDesktopInspector,
+  } = useDesktopInfoPanel()
   const [currentBlobSrc, setCurrentBlobSrc] = useState<string | null>(null)
   const [dragDismissExitFrame, setDragDismissExitFrame] = useState<AnimationFrameRect | null>(null)
   const [entrySuppressedPhotoId] = useState(() => (disableEntryTransition ? (photos[currentIndex]?.id ?? null) : null))
@@ -98,30 +111,27 @@ export const PhotoViewer = ({
     isOpen,
     photos,
   })
-  const [showAllRegions, setShowAllRegions] = useState(false)
+  const [showAllRegions, setShowAllRegions] = useAtom(showAllRegionsAtom)
   const [activeRegionId, setActiveRegionId] = useState<string | null>(null)
-  const currentRegions = useMemo(
-    () =>
-      currentPhoto
-        ? getRenderablePhotoRegions(
-            currentPhoto.regions ?? [],
-            currentPhoto.width,
-            currentPhoto.height,
-            currentPhoto.exif?.Orientation,
-            currentPhoto.exif?.RegionInfo,
-          )
-        : [],
-    [currentPhoto],
-  )
-  const hasRegions = currentRegions.length > 0
   const regionAccentSource = siteConfig.viewer?.regions?.accentSource ?? 'system'
   const regionLabelPlacement = siteConfig.viewer?.regions?.labelPlacement ?? 'edge'
 
   useEffect(() => {
     setActiveRegionId(null)
   }, [currentPhoto?.id])
+  const viewerFrameLayout = useMemo(
+    () => ({
+      desktopSidebarWidthRem: !isMobile && isDesktopInspectorVisible ? DESKTOP_SIDEBAR_WIDTH_REM : 0,
+      desktopThumbnailStripHeight: FILM_STRIP.desktop.height,
+      mobileThumbnailStripHeight: FILM_STRIP.mobile.height,
+    }),
+    [isDesktopInspectorVisible, isMobile],
+  )
+  const desktopSidebarWidthPx = getDesktopSidebarWidthPx()
+
   const {
     containerRef,
+    stageRef,
     entryTransition,
     exitTransition,
     hasTransitionTrigger,
@@ -137,7 +147,7 @@ export const PhotoViewer = ({
     disableEntryTransition,
     exitOverrideFrame: dragDismissExitFrame,
     isOpen,
-    layout: AFILMORY_VIEWER_FRAME_LAYOUT,
+    layout: viewerFrameLayout,
     triggerElement,
     currentItem: currentPhoto
       ? {
@@ -154,6 +164,16 @@ export const PhotoViewer = ({
     onExitComplete,
   })
 
+  const syncSwiperLayout = useCallback(() => {
+    const swiper = swiperRef.current
+    if (!swiper || swiper.destroyed || !swiper.initialized) {
+      return
+    }
+    swiper.updateSize()
+    swiper.updateSlides()
+    swiper.slideTo(swiper.activeIndex, 0, false)
+  }, [])
+
   const handleCloseRequest = useCallback(() => {
     setDragDismissExitFrame(null)
     onClose()
@@ -168,12 +188,14 @@ export const PhotoViewer = ({
 
       const viewportRect
         = containerRef.current?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, window.innerHeight)
+      const stageRect = stageRef.current?.getBoundingClientRect() ?? null
       const projectedFrame = projectDismissedViewerMediaFrame({
         item: {
           width: currentPhoto.width,
           height: currentPhoto.height,
         },
-        layout: AFILMORY_VIEWER_FRAME_LAYOUT,
+        layout: viewerFrameLayout,
+        stageRect,
         viewportRect,
         snapshot,
         isMobile: true,
@@ -183,7 +205,7 @@ export const PhotoViewer = ({
       onDragDismiss?.(projectedFrame)
       onClose()
     },
-    [containerRef, currentPhoto, handleCloseRequest, onClose, onDragDismiss],
+    [containerRef, currentPhoto, handleCloseRequest, onClose, onDragDismiss, stageRef, viewerFrameLayout],
   )
 
   const {
@@ -272,7 +294,6 @@ export const PhotoViewer = ({
   useEffect(() => {
     if (!isOpen) {
       setIsImageZoomed(false)
-      setIsDesktopInspectorVisible(!isMobile)
       setCurrentBlobSrc(null)
       setHighResReadyPhotoId(null)
       if (!dragDismissExitFrame) {
@@ -280,11 +301,11 @@ export const PhotoViewer = ({
       }
       setShowAllRegions(false)
     }
-  }, [dragDismissExitFrame, isMobile, isOpen, resetMobileInteractions])
+  }, [dragDismissExitFrame, isMobile, isOpen, resetMobileInteractions, setShowAllRegions])
 
   useEffect(() => {
     setShowAllRegions(false)
-  }, [currentPhoto?.id])
+  }, [currentPhoto?.id, setShowAllRegions])
 
   const handlePrevious = useCallback(() => {
     if (currentIndex > 0) {
@@ -405,7 +426,7 @@ export const PhotoViewer = ({
             initial={disableEntryTransition ? false : { opacity: 0 }}
             animate={{ opacity: isOpen ? 1 : 0 }}
             exit={{ opacity: 0 }}
-            transition={Spring.presets.snappy}
+            transition={Spring.presets.smooth}
             className="fixed inset-0"
           >
             <m.div
@@ -424,7 +445,7 @@ export const PhotoViewer = ({
             initial={disableEntryTransition ? false : { opacity: 0 }}
             animate={{ opacity: isOpen ? 1 : 0 }}
             exit={{ opacity: 0 }}
-            transition={Spring.presets.snappy}
+            transition={Spring.presets.smooth}
             className="fixed inset-0"
           >
             {currentThumbHash && <Thumbhash thumbHash={currentThumbHash} className="size-fill scale-110" />}
@@ -433,18 +454,18 @@ export const PhotoViewer = ({
       </AnimatePresence>
 
       <AnimatePresence>
-        {isOpen && (
+        {(isOpen || Boolean(exitTransition)) && (
           <m.div
             ref={containerRef}
             className="fixed inset-0 z-50 flex items-center justify-center"
             style={{
               touchAction: isMobile ? 'manipulation' : 'none',
-              pointerEvents: !isViewerContentVisible || isEntryAnimating ? 'none' : 'auto',
+              pointerEvents: !isOpen || !isViewerContentVisible || isEntryAnimating ? 'none' : 'auto',
             }}
             initial={false}
-            animate={{ opacity: 1 }}
+            animate={{ opacity: isOpen ? 1 : 0 }}
             exit={{ opacity: 0 }}
-            transition={Spring.presets.snappy}
+            transition={isOpen ? Spring.presets.smooth : { duration: 0.16, ease: 'easeOut' }}
           >
             <div className={`flex size-full ${isMobile ? 'flex-col' : 'flex-row'}`}>
               <div className="z-1 flex min-h-0 min-w-0 flex-1 flex-col" {...(isMobile ? bindStage() : {})}>
@@ -487,6 +508,8 @@ export const PhotoViewer = ({
                             className={mobileChromeButtonClassName}
                             active={isInspectorVisible}
                             onClick={toggleInspector}
+                            aria-label={t('viewer.info.toggle')}
+                            aria-pressed={isInspectorVisible}
                           >
                             <i className="i-mingcute-information-line" />
                           </ActionButton>
@@ -495,40 +518,18 @@ export const PhotoViewer = ({
 
                       {/* 右侧按钮组 */}
                       <div className="flex items-center gap-2">
-           
-                          {currentPhoto && <PhotoViewCounter photoId={currentPhoto.id} />}
+                        {currentPhoto && <PhotoViewCounter photoId={currentPhoto.id} />}
 
-
-                        {hasRegions && (
+                        {/* 信息面板开关（桌面端，状态记在本机） */}
+                        {!isMobile && (
                           <ActionButton
-                            disabled={!isMobileChromeInteractive}
-                            style={{ '--color-accent': regionAccentColor } as React.CSSProperties}
-                            className={mobileChromeButtonClassName}
-                            pill={!isMobile}
-                            active={showAllRegions}
-                            onClick={() => setShowAllRegions(visible => !visible)}
-                            title={showAllRegions ? t('photo.regions.hide') : t('photo.regions.show')}
-                            aria-label={showAllRegions ? t('photo.regions.hide') : t('photo.regions.show')}
-                            aria-pressed={showAllRegions}
+                            active={isInspectorVisible}
+                            onClick={toggleDesktopInspector}
+                            title={t('viewer.info.toggle')}
+                            aria-label={t('viewer.info.toggle')}
+                            aria-pressed={isInspectorVisible}
                           >
-                            <i className="i-mingcute-frame-line text-base" aria-hidden="true" />
-                            {!isMobile && (
-                              <span className="text-[11px] font-medium tabular-nums text-white/82">
-                                {currentRegions.length}
-                              </span>
-                            )}
-                          </ActionButton>
-                        )}
-
-                        {/* 展开信息面板（桌面端在折叠时显示） */}
-                        {!isMobile && !isInspectorVisible && (
-                          <ActionButton
-                            disabled={!isMobileChromeInteractive}
-                            className={mobileChromeButtonClassName}
-                            onClick={() => setIsDesktopInspectorVisible(true)}
-                            title={t('inspector.tab.info')}
-                          >
-                            <PanelRightOpen className="size-4" />
+                            <i className="i-mingcute-information-line" aria-hidden="true" />
                           </ActionButton>
                         )}
 
@@ -544,6 +545,8 @@ export const PhotoViewer = ({
                           disabled={!isMobileChromeInteractive}
                           className={mobileChromeButtonClassName}
                           onClick={handleCloseRequest}
+                          aria-label={t('viewer.close')}
+                          title={t('viewer.close')}
                         >
                           <i className="i-mingcute-close-line" />
                         </ActionButton>
@@ -552,32 +555,40 @@ export const PhotoViewer = ({
 
                     {/* 加载指示器 */}
                     <LoadingIndicator ref={loadingIndicatorRef} />
+                    <PhotoCaption
+                      photo={currentPhoto}
+                      isMobile={isMobile}
+                      chromeOpacity={isMobile ? chromeOpacity : undefined}
+                      hidden={isImageZoomed || !isViewerContentVisible || (isMobile && isInspectorVisible)}
+                    />
                     <div
+                      ref={stageRef}
                       className="relative flex h-full w-full items-center justify-center"
                       data-photo-viewer-stage="true"
                       style={{
                         touchAction: isMobile ? 'pan-x pinch-zoom' : 'pan-y',
+                        opacity: exitTransition ? 0 : 1,
                       }}
                     >
                       {shouldShowEntryImageCatchup && (
                         <div
-                          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center transition-opacity duration-150"
+                          className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center"
                           data-photo-viewer-entry-catchup="true"
                         >
-                          <div className="relative h-full w-full">
+                          <ContainedImageFrame width={currentPhoto.width} height={currentPhoto.height}>
                             {currentThumbHash && (
                               <Thumbhash
                                 thumbHash={currentThumbHash}
-                                className="pointer-events-none absolute inset-0"
+                                className="pointer-events-none absolute inset-0 size-full"
                               />
                             )}
                             <img
                               src={currentPhoto.thumbnailUrl || currentPhoto.originalUrl}
                               alt=""
-                              className="absolute inset-0 h-full w-full object-contain"
+                              className="absolute inset-0 block size-full object-contain"
                               draggable={false}
                             />
-                          </div>
+                          </ContainedImageFrame>
                         </div>
                       )}
 
@@ -739,7 +750,6 @@ export const PhotoViewer = ({
                 </m.div>
               </div>
 
-              {/* PhotoInspector - 根据设备与折叠状态展示 */}
               <Suspense>
                 {isMobile ? (
                   <MobilePhotoInspectorSheet
@@ -754,16 +764,29 @@ export const PhotoViewer = ({
                     onActiveRegionChange={setActiveRegionId}
                   />
                 ) : (
-                  isInspectorVisible && (
-                    <PhotoInspector
-                      currentPhoto={currentPhoto}
-                      exifData={currentPhoto.exif}
-                      activeRegionId={activeRegionId}
-                      visible={isInspectorVisible && isViewerContentVisible}
-                      onClose={() => setIsDesktopInspectorVisible(false)}
-                      onActiveRegionChange={setActiveRegionId}
-                    />
-                  )
+                  <AnimatePresence initial={false}>
+                    {isInspectorVisible && (
+                      <m.div
+                        key="desktop-photo-inspector"
+                        className="relative z-10 h-full shrink-0 overflow-hidden"
+                        initial={{ width: 0 }}
+                        animate={{ width: desktopSidebarWidthPx }}
+                        exit={{ width: 0 }}
+                        transition={Spring.presets.smooth}
+                        onUpdate={syncSwiperLayout}
+                        onAnimationComplete={syncSwiperLayout}
+                      >
+                        <PhotoInspector
+                          currentPhoto={currentPhoto}
+                          exifData={currentPhoto.exif}
+                          activeRegionId={activeRegionId}
+                          visible={isViewerContentVisible}
+                          onClose={closeDesktopInspector}
+                          onActiveRegionChange={setActiveRegionId}
+                        />
+                      </m.div>
+                    )}
+                  </AnimatePresence>
                 )}
               </Suspense>
             </div>

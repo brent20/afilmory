@@ -3,9 +3,7 @@ import { LoadingState } from '@afilmory/webgl-viewer'
 import type { TFunction } from 'i18next'
 import { startTransition, useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
-import { MenuItemSeparator, MenuItemText } from '~/atoms/context-menu'
 import { isMobileDevice } from '~/lib/device-viewport'
 import { ImageLoaderManager } from '~/lib/image-loader-manager'
 import type { LoadingIndicatorRef } from '~/modules/inspector/LoadingIndicator'
@@ -134,6 +132,8 @@ export const useImageLoader = (
           isVisible: true,
           isError: true,
           errorMessage: t('photo.error.loading'),
+          // Clearing the error re-runs this effect and loads the original again.
+          onRetry: setError ? () => setError(false) : undefined,
         })
       }
     }

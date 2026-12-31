@@ -1,36 +1,57 @@
+import { photoLoader } from '@afilmory/data'
 import { RootPortal, RootPortalProvider } from '@afilmory/ui'
 import clsx from 'clsx'
 import { useAtomValue } from 'jotai'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { RemoveScroll } from 'react-remove-scroll'
-import { useParams } from 'react-router'
+import { useLocation, useNavigate, useParams } from 'react-router'
 
 import { isHydrationEnded } from '~/atoms/hydration'
 import { setViewer, viewerAtom } from '~/atoms/viewer'
 import { NotFound } from '~/components/common/NotFound'
-import { useContextPhotos, usePhotos, usePhotoViewer } from '~/hooks/usePhotoViewer'
+import { siteConfig } from '~/config'
+import { useContextPhotos, usePhotoViewer } from '~/hooks/usePhotoViewer'
 import { useTitle } from '~/hooks/useTitle'
+import { photoTextAccentOrNull } from '~/lib/accent-hue'
 import { deriveAccentFromSources } from '~/lib/color'
 import { PhotoViewer } from '~/modules/viewer'
+import { PhotoGone } from '~/modules/viewer/PhotoGone'
+import { resolveViewerTarget, stripFilterParams } from '~/modules/viewer/resolve-viewer-target'
+
+// The opening photo puts its accent on the document; a photo without one falls back to the site accent, not to that.
+const SITE_ACCENT = siteConfig.accentColor || '#86c9ae'
 
 export const Component = () => {
   const photoViewer = usePhotoViewer()
   const viewerState = useAtomValue(viewerAtom)
   const photos = useContextPhotos()
-  const allPhotos = usePhotos()
-  const { photoId: urlPhotoId } = useParams()
-  // An unknown photo id (renamed or removed photo, old link) used to fall back to showing the newest photo
-  // with a 200 status. Show the not-found page instead and tell search engines not to index it.
-  const isUnknownPhoto = !!urlPhotoId && !allPhotos.some((p) => p.id === urlPhotoId)
+  const [disableEntryTransition] = useState(() => !isHydrationEnded())
+  const { photoId = '' } = useParams()
+  const location = useLocation()
+  const navigate = useNavigate()
+  const visibleIds = useMemo(() => photos.map(photo => photo.id), [photos])
+  const allIds = useMemo(() => photoLoader.getPhotos().map(photo => photo.id), [])
+  const target = resolveViewerTarget(visibleIds, allIds, photoId)
+
+  // Tell search engines not to index links to photos that no longer exist.
   useEffect(() => {
-    if (!isUnknownPhoto) return
+    if (target !== 'missing') {
+      return
+    }
     const robots = document.createElement('meta')
     robots.name = 'robots'
     robots.content = 'noindex'
     document.head.append(robots)
     return () => robots.remove()
-  }, [isUnknownPhoto])
-  const [disableEntryTransition] = useState(() => !isHydrationEnded())
+  }, [target])
+
+  // A shared link can point at a photo the URL filters hide: drop the filters and open it.
+  useEffect(() => {
+    if (target !== 'filtered-out') {
+      return
+    }
+    navigate(`/photos/${photoId}${stripFilterParams(location.search)}`, { replace: true })
+  }, [target, photoId, location.search, navigate])
 
   const [ref, setRef] = useState<HTMLElement | null>(null)
   const rootPortalValue = useMemo(
@@ -130,7 +151,7 @@ export const Component = () => {
             $css.remove()
           }, 100)
 
-          setAccentColor(color ?? null)
+          setAccentColor(photoTextAccentOrNull(color))
         }
       }
       catch {
@@ -145,7 +166,15 @@ export const Component = () => {
     }
   }, [photoViewer.currentIndex, photos])
 
-  if (isUnknownPhoto || !photos[photoViewer.currentIndex]) {
+  if (target === 'missing') {
+    return <PhotoGone />
+  }
+
+  if (target === 'filtered-out') {
+    return null
+  }
+
+  if (!photos[photoViewer.currentIndex]) {
     return <NotFound />
   }
 
@@ -157,7 +186,7 @@ export const Component = () => {
         <RemoveScroll
           style={
             {
-              ...(accentColor ? { '--color-accent': accentColor } : {}),
+              '--color-accent': accentColor ?? SITE_ACCENT,
             } as React.CSSProperties
           }
           ref={setRef}
